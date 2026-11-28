@@ -44,6 +44,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val foxySignInRequestedState = androidx.compose.runtime.mutableStateOf(false)
+    private var foxySignInRequested: Boolean
+        get() = foxySignInRequestedState.value
+        set(value) { foxySignInRequestedState.value = value }
+
+    private val foxyLoginVisibleState = androidx.compose.runtime.mutableStateOf(false)
+    private var foxyLoginVisible: Boolean
+        get() = foxyLoginVisibleState.value
+        set(value) { foxyLoginVisibleState.value = value }
+
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -112,6 +122,25 @@ class MainActivity : ComponentActivity() {
                         onMinimize = { moveTaskToBack(true) },
                         onCloseApp = { closeAppFromBack(state) },
                     )
+                    if (foxySignInRequested && !foxyLoginVisible) {
+                        FoxySignInPrompt(
+                            onDismiss = { foxySignInRequested = false },
+                            onContinue = { foxyLoginVisible = true },
+                        )
+                    }
+                    if (foxyLoginVisible) {
+                        FoxyWebLoginDialog(
+                            onDismiss = {
+                                foxyLoginVisible = false
+                                foxySignInRequested = false
+                            },
+                            onSignedIn = { account ->
+                                foxyLoginVisible = false
+                                foxySignInRequested = false
+                                if (account.hasUsableCredentials) beginConnect()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -137,7 +166,6 @@ class MainActivity : ComponentActivity() {
         while (isActive) {
             if (ConnectionStateStore.state.value != ConnectionState.CONNECTED) {
                 awaitingFirst = true
-                // Suspend until connected instead of waking every 400 ms while idle.
                 ConnectionStateStore.state.first { it == ConnectionState.CONNECTED }
                 continue
             }
@@ -166,6 +194,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginConnect() {
+        if (needsFoxySignIn()) {
+            foxySignInRequested = true
+            return
+        }
         if (!ConnectionStateStore.tryBeginConnect()) return
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -203,6 +235,13 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {
             ConnectionStateStore.markError()
         }
+    }
+
+    private fun needsFoxySignIn(): Boolean {
+        val engine = com.uacspoofer.mobile.engine.EngineModeStore.get(this).snapshot()
+        if (!engine.isFoxy) return false
+        val accounts = com.uacspoofer.mobile.engine.foxy.FoxyAccountStore.get(this).snapshot()
+        return accounts.isEmpty() || accounts.none { it.hasUsableCredentials }
     }
 
     private fun startVpnService() {

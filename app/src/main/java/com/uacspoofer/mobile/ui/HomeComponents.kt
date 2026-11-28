@@ -74,6 +74,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -142,6 +143,8 @@ import com.uacspoofer.mobile.ui.theme.UacColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val COLLAPSE_GRACE_MS = 450L
 
 @Composable
 internal fun HomeHeader(
@@ -294,6 +297,7 @@ internal fun AppTitle(compact: Boolean, accent: Color) {
                 engineMode.isTor -> "UAC TOR BRIDGE"
                 engineMode.isPow -> "UAC PoW"
                 engineMode.isDirect -> "UAC DIRECT"
+                engineMode.isFoxy -> "UAC FOXY"
                 else -> "UAC SNI SPOOFER"
             },
             fontSize = if (neonTitle != null) neonSp(compact, 23f, 20f, neonTitle.titleSize) else if (compact) 20.sp else 23.sp,
@@ -361,7 +365,6 @@ internal fun ConnectButton(
         animationSpec = tween(durationMillis = 300),
         label = "connect-comet-fade",
     )
-    // Read only the fade boundary in composition, not its value every frame.
     val cometVisible by remember(connectExit) { derivedStateOf { connectExit.value > 0.001f } }
     val classicMotion = styledTokens == null && state == ConnectionState.CONNECTING
     val styledMotion = styledTokens != null && (state == ConnectionState.CONNECTING || cometVisible)
@@ -1133,7 +1136,6 @@ internal fun ConnectionStatus(state: ConnectionState, accent: Color) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // The overlay is measured after the text so the icon cannot resize the status area.
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.TopCenter) {
             Box(Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
                 AnimatedVisibility(
@@ -1231,7 +1233,15 @@ internal fun PowConnectSheet(modifier: Modifier = Modifier) {
     val current = rows.firstOrNull { it.state == PowStepState.RUNNING }
         ?: rows.firstOrNull { it.state == PowStepState.FAILED }
         ?: rows.lastOrNull()
-    var dragDown by remember { mutableFloatStateOf(0f) }
+    var openedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(panelMode) {
+        if (panelMode == ConnectPanelMode.OPEN) openedAt = System.currentTimeMillis()
+    }
+    val requestCollapse: () -> Unit = {
+        if (System.currentTimeMillis() - openedAt > COLLAPSE_GRACE_MS) {
+            panelStore.setSteps(ConnectPanelMode.COLLAPSED)
+        }
+    }
     CompositionLocalProvider(
         LocalLayoutDirection provides if (persian) LayoutDirection.Rtl else LayoutDirection.Ltr,
     ) {
@@ -1276,19 +1286,7 @@ internal fun PowConnectSheet(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = { dragDown = 0f },
-                            onVerticalDrag = { _, dy -> if (dy > 0f) dragDown += dy },
-                            onDragEnd = {
-                                if (dragDown > 48.dp.toPx()) panelStore.setSteps(ConnectPanelMode.COLLAPSED)
-                                dragDown = 0f
-                            },
-                            onDragCancel = { dragDown = 0f },
-                        )
-                    },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1304,7 +1302,7 @@ internal fun PowConnectSheet(modifier: Modifier = Modifier) {
                 ConnectPanelCount(done, rows.size, paint.border)
                 Spacer(Modifier.weight(1f))
                 ConnectPanelActions(
-                    onCollapse = { panelStore.setSteps(ConnectPanelMode.COLLAPSED) },
+                    onCollapse = requestCollapse,
                     onClose = { panelStore.setSteps(ConnectPanelMode.CLOSED) },
                 )
             }
@@ -1316,7 +1314,7 @@ internal fun PowConnectSheet(modifier: Modifier = Modifier) {
             )
             Column(
                 modifier = Modifier
-                    .heightIn(max = 220.dp)
+                    .heightIn(max = 320.dp)
                     .verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1411,7 +1409,6 @@ private data class PowStepRow(
     val repeats: Int = 1,
 )
 
-/** Maps raw engine steps to display rows and folds back-to-back repeats into one row. */
 private fun powStepRows(steps: List<com.uacspoofer.mobile.engine.pow.PowStep>, persian: Boolean): List<PowStepRow> {
     val rows = mutableListOf<PowStepRow>()
     steps.forEach { step ->
@@ -1790,11 +1787,10 @@ internal fun BoxScope.ConnectingComet(
     }
     DisposableEffect(worker) { onDispose { worker?.close() } }
     Canvas(Modifier.matchParentSize().graphicsLayer { clip = false }) {
-        revision.intValue // A completed mask also redraws fixed/paused animation samples.
+        revision.intValue
         val presence = fade.value
         if (presence <= 0.001f) return@Canvas
         val diameterPx = diameter.toPx()
-        // All passes of one frame use the same animation sample.
         val frameOrbit = orbit.value
         val frameSweep = sweep.value
         val gpu = strokes.drawGpuGlows(this, tokens, diameterPx, frameOrbit, frameSweep, presence)
@@ -1842,8 +1838,6 @@ private class CometStrokes {
     private var glowSource: android.graphics.SweepGradient? = null
     private val glowMatrix = android.graphics.Matrix()
     private val glowBoundsRect = android.graphics.RectF()
-    // Each layer owns a small ring of full-resolution alpha masks. A far pass
-    // must never overwrite pixels referenced by the near pass (or vice versa).
     private val farFrames = Array(3) { MaskFrame() }
     private val nearFrames = Array(3) { MaskFrame() }
     private var softwareFrame = 0
@@ -2128,8 +2122,6 @@ private class CometStrokes {
         maskPaint.xfermode = null
         maskPaint.alpha = (layerAlpha.coerceIn(0f, 1f) * fade * 255f).toInt().coerceIn(0, 255)
         frame.canvas!!.drawPath(path, maskPaint)
-        // A fresh shader is created AFTER the pixels are complete. Reusing a
-        // BitmapShader across generation changes can retain a stale native image.
         val mask = android.graphics.BitmapShader(
             buffer, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP,
         )
@@ -2180,8 +2172,6 @@ private class CometStrokes {
         path.computeBounds(glowBoundsRect, true)
         glowMatrix.setRotate(placed.spin, placed.cx, placed.cy)
         glowMatrix.mapRect(glowBoundsRect)
-        // Includes stroke caps and the complete Skia blur kernel, without shading
-        // the transparent remainder of the component's rectangular layer.
         val padding = placed.stroke / 2f + blurPx * 2f + 4f
         glowBoundsRect.inset(-padding, -padding)
         glowBoundsRect.intersect(0f, 0f, width.toFloat(), height.toFloat())
@@ -2485,8 +2475,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBlurredNeonRing
     } else {
         buffer.prepare(width, height, center, radius, stroke, blur, 255, start, end)
     }
-    // Gaussian blur is linear in alpha: reuse the full-opacity pixels and
-    // apply the changing opacity at composition, instead of blurring each frame.
     buffer.compositePaint.alpha = alpha.coerceIn(0, 255)
     drawIntoCanvas { canvas ->
         canvas.nativeCanvas.drawBitmap(bitmap, 0f, 0f, buffer.compositePaint)

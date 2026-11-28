@@ -6,19 +6,21 @@ enum class EngineMode(val id: String) {
     XRAY_CF("xray_cf"),
     TOR_WEBTUNNEL("tor_webtunnel"),
     UAC_POW("uac_pow"),
-    /** Engine 4: UAC Direct, serverless direct DPI bypass on the bundled Xray core. */
-    UAC_DIRECT("uac_direct");
+    UAC_DIRECT("uac_direct"),
+    UAC_FOXY("uac_foxy");
 
     val isTor: Boolean get() = this == TOR_WEBTUNNEL
     val isXray: Boolean get() = this == XRAY_CF
     val isPow: Boolean get() = this == UAC_POW
+    val isFoxy: Boolean get() = this == UAC_FOXY
     val isDirect: Boolean get() = this == UAC_DIRECT
 
     fun next(): EngineMode = when (this) {
         XRAY_CF -> TOR_WEBTUNNEL
         TOR_WEBTUNNEL -> UAC_POW
         UAC_POW -> UAC_DIRECT
-        UAC_DIRECT -> XRAY_CF
+        UAC_DIRECT -> UAC_FOXY
+        UAC_FOXY -> XRAY_CF
     }
 
     fun toggled(): EngineMode = next()
@@ -26,7 +28,6 @@ enum class EngineMode(val id: String) {
     companion object {
         fun fromStored(raw: String?): EngineMode {
             val key = raw?.trim().orEmpty()
-            // Old uncommitted engine-4 id from the ACT WIP; keep the user's engine-4 selection.
             if (key.equals("act_hitch", ignoreCase = true)) return UAC_DIRECT
             return entries.firstOrNull { it.id.equals(key, ignoreCase = true) } ?: XRAY_CF
         }

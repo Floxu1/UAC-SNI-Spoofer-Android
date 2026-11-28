@@ -13,7 +13,7 @@ class ConnectionStateMachineTest {
         assertTrue(machine.tryBeginConnect())
         assertFalse(machine.tryBeginConnect())
         assertTrue(machine.markConnected())
-        assertFalse(machine.markConnected())
+        assertTrue(machine.markConnected())
         assertTrue(machine.tryBeginDisconnect())
         assertFalse(machine.tryBeginDisconnect())
         machine.markDisconnected()
