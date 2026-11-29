@@ -30,20 +30,18 @@ class AiCleanHopTest {
 
         assertFalse(baseline.contains("ai-out"))
         assertTrue(withHop.contains("\"tag\":\"ai-out\""))
-        // the exit reuses the proven TCP transport instead of relaying WireGuard UDP
         assertFalse(withHop.contains("wireguard"))
         assertFalse(withHop.contains("\"proxySettings\""))
         assertTrue(withHop.contains("domain:chatgpt.com"))
         assertTrue(withHop.contains("full:gemini.google.com"))
-        // proxy must stay the first outbound so unmatched traffic keeps its default route
         assertTrue(withHop.indexOf("\"tag\":\"proxy\"") < withHop.indexOf("\"tag\":\"ai-out\""))
-        // every rule that existed before is still present and the AI rule precedes the catch-all
         assertTrue(withHop.contains("\"outboundTag\":\"dns-out\""))
         assertTrue(withHop.contains("\"inboundTag\":[\"dns-query\"],\"outboundTag\":\"proxy\""))
-        assertTrue(withHop.contains("\"inboundTag\":[\"socks-in\"],\"network\":\"tcp,udp\",\"outboundTag\":\"probe-proxy\""))
+        assertTrue(withHop.contains("\"network\":\"tcp,udp\",\"outboundTag\":\"probe-proxy\""))
+        assertTrue(withHop.contains("\"inboundTag\":[\"socks-in\",\"tun-in\"]"))
         assertTrue(
             withHop.indexOf("\"outboundTag\":\"ai-out\"") <
-                withHop.indexOf("\"inboundTag\":[\"socks-in\"],\"network\":\"tcp,udp\""),
+                withHop.indexOf("\"outboundTag\":\"probe-proxy\""),
         )
     }
 

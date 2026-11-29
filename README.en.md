@@ -4,7 +4,7 @@
 
 # UAC SNI Spoofer — Android
 
-**Three tunnel engines in one bilingual Android app: Xray with one-tap auto config, Tor with WebTunnel bridges, and UAC PoW (Psiphon over WARP).**
+**Five tunnel engines in one bilingual Android app: Xray with one-tap auto config, Tor with WebTunnel bridges, UAC PoW (Psiphon over WARP), UAC Direct and Foxy (Firefox VPN).**
 
 [![Release](https://img.shields.io/github/v/release/Floxu1/UAC-SNI-Spoofer-Android?display_name=tag&sort=semver&label=version&style=flat-square&color=7c3aed)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Floxu1/UAC-SNI-Spoofer-Android/total?style=flat-square)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases)
@@ -22,10 +22,12 @@
 ## Table of contents
 
 - [Overview](#overview)
-- [What's new in 2.1.4](#whats-new-in-214)
+- [What's new in 2.1.5](#whats-new-in-215)
 - [Engine 1 — Xray](#engine-1--xray)
 - [Engine 2 — Tor](#engine-2--tor)
 - [Engine 3 — UAC PoW](#engine-3--uac-pow)
+- [Engine 4 — UAC Direct](#engine-4--uac-direct)
+- [Engine 5 — Foxy](#engine-5--foxy)
 - [Speed & everyday features](#speed--everyday-features)
 - [Which APK should I download?](#which-apk-should-i-download)
 - [Quick start](#quick-start)
@@ -39,17 +41,27 @@
 
 UAC SNI Spoofer is an open-source Android client built on `VpnService` and native TUN processing. Under **General Settings → TUN Engine**, Xray, Tor, and UAC PoW can use the stable setting or experimental Zeptun. A selection takes effect on the next VPN connection. The stable setting keeps HEV for Tor and PoW and uses Xray's built-in TUN for Xray.
 
-| | Engine 1 — `Xray` | Engine 2 — `Tor` | Engine 3 — `UAC PoW` |
-|---|---|---|---|
-| Core | `Xray` (VLESS / VMess / Trojan) | `Tor` + `WebTunnel` bridges | `Aether` (Rust, WARP MASQUE h2) + `Psiphon` |
-| Needs configs | No (one-tap Auto) — your own configs work too | No | No |
-| Best for | Fastest everyday use | When other routes are blocked | Lines where configs keep dying |
+| | Engine 1 — `Xray` | Engine 2 — `Tor` | Engine 3 — `UAC PoW` | Engine 4 — `UAC Direct` | Engine 5 — `Foxy` |
+|---|---|---|---|---|---|
+| Core | `Xray` (VLESS / VMess / Trojan) | `Tor` + `WebTunnel` bridges | `Aether` (Rust, WARP MASQUE h2) + `Psiphon` | native `Xray`, no server | Mozilla's `Fastly` edges over HTTP/2 CONNECT |
+| Needs configs | No (one-tap Auto) — your own configs work too | No | No | No | A Firefox account |
+| Best for | Fastest everyday use | When other routes are blocked | Lines where configs keep dying | Sites that answer plain TLS | When every other route is closed |
 
 The UI is fully Persian / English (RTL / LTR), built with `Jetpack Compose` + `Material 3`.
 
-## What's new in 2.1.4
+## What's new in 2.1.5
 
-See the [latest release notes](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest) for the full list of changes.
+### Engine V — Foxy
+
+This release adds the fifth engine. `Foxy` rides Mozilla's own network infrastructure instead of a server we run: you sign in with a Firefox account, the app trades that session for a proxy pass, and every flow becomes `HTTP/2 CONNECT` streams toward `Fastly` edges. What leaves the device is ordinary `TLS` to a `mozillavpn.net` host.
+
+- **Account Handoff:** Firefox Accounts device flow with `PKCE` and scoped keys, with the session kept in encrypted storage.
+- **Trusted Edge Routing:** server list, exit country and city, and proxy pass from the `Guardian` service, with a fallback path when the primary one is blocked.
+- **TLS Split Handshake:** `TLS 1.3` with `ALPN` `h2` and the `ClientHello` split around the `SNI`, with alternate split modes and an automatic fallback to a plain handshake.
+- **HTTP/2 CONNECT:** a dedicated `HTTP/2` implementation with `HPACK`, flow control, `PING` keep-alive and orderly `GOAWAY` draining; one stream per flow over a shared session.
+- **Dual Session:** an optional second session for parallel playback and lower latency.
+- **IP Address Type:** auto, `IPv4`, `IPv6` or both, applied to address ordering at resolve time.
+- **Exit Location and Live Path:** country and city picker, exit `IP` read from the live relay, and every connect step shown live from sign-in to the first stream.
 
 <details>
 <summary>Highlights from the older 2.0.8 release</summary>
@@ -88,6 +100,19 @@ Also included: your own `VLESS` / `VMess` / `Trojan` configs (file, text, clipbo
 
 No configs needed: the native Rust core `Aether` raises a WARP leg over MASQUE (HTTP/2) and `Psiphon` runs through it. Pick an exit country or leave it on Auto. It has its own settings and live route view.
 
+## Engine 4 — UAC Direct
+
+No server and no config: traffic goes straight to the destination and the TLS tricks do the rest. Best for sites that answer a direct connection.
+
+## Engine 5 — Foxy
+
+Foxy tunnels over Mozilla's own VPN infrastructure. You sign in with a Firefox account, the app trades that session for a proxy pass, and every flow becomes an HTTP/2 CONNECT stream to the Fastly edges Mozilla runs; what leaves the device is TLS to a `mozillavpn.net` host. It has a TLS hello split, an IP address type choice, a country and city picker, its own settings page and a live path.
+
+- `ClientHello` split: auto, first byte, two records or off.<br>
+- Edge attempts, `PING` keep-alive and auto reconnect.<br>
+- Upstream proxy, local `SOCKS` port, and tunnel or proxy mode.<br>
+- Exit country and city, the exit-`IP` dialog and the live path log.
+
 ## Speed & everyday features
 
 - **Iranian sites direct** — Iranian sites skip the VPN and open faster.
@@ -106,11 +131,11 @@ Download from **[Releases](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/rel
 
 | File | Use it for |
 |---|---|
-| `UAC-2.1.4-arm64-v8a.apk` | **Almost every phone** (recommended) |
-| `UAC-2.1.4-armeabi-v7a.apk` | Old 32-bit phones |
-| `UAC-2.1.4-x86_64.apk` | Emulators on PC (e.g. LDPlayer) |
-| `UAC-2.1.4-x86.apk` | Old 32-bit emulators |
-| `UAC-2.1.4-universal.apk` | Any device (larger file) |
+| `UAC-2.1.5-arm64-v8a.apk` | **Almost every phone** (recommended) |
+| `UAC-2.1.5-armeabi-v7a.apk` | Old 32-bit phones |
+| `UAC-2.1.5-x86_64.apk` | Emulators on PC (e.g. LDPlayer) |
+| `UAC-2.1.5-x86.apk` | Old 32-bit emulators |
+| `UAC-2.1.5-universal.apk` | Any device (larger file) |
 
 ## Quick start
 
@@ -138,7 +163,7 @@ cd UAC-SNI-Spoofer-Android
 # -> app\build\outputs\apk\release\UAC-<version>-<abi>.apk
 ```
 
-A release build needs `signing.properties` (see `signing.properties.example`). `preBuild` builds missing native cores for the supported Android ABIs. Engine 3 uses `libaether.so` and Engine 4 uses [`libDirect.so`](core/direct/README.md).
+A release build needs `signing.properties` (see `signing.properties.example`). `preBuild` builds missing native cores for the supported Android ABIs. Engine 3 uses `libaether.so`, Engine 4 uses [`libDirect.so`](core/direct/README.md) and Engine 5 runs on the core already bundled in the APK.
 
 ## FAQ
 

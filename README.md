@@ -4,7 +4,7 @@
 
 # UAC SNI Spoofer — اندروید
 
-**سه موتور اتصال در یک برنامه‌ی دوزبانه: Xray با کانفیگ خودکار یک‌لمسی، Tor با پل‌های WebTunnel و UAC PoW (سایفون روی وارپ)**
+**پنج موتور اتصال در یک برنامه‌ی دوزبانه: Xray با کانفیگ خودکار یک‌لمسی، Tor با پل‌های WebTunnel، UAC PoW (سایفون روی وارپ)، UAC Direct و Foxy (وی‌پی‌ان فایرفاکس)**
 
 [![Release](https://img.shields.io/github/v/release/Floxu1/UAC-SNI-Spoofer-Android?display_name=tag&sort=semver&label=version&style=flat-square&color=7c3aed)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Floxu1/UAC-SNI-Spoofer-Android/total?style=flat-square)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases)
@@ -24,10 +24,12 @@
 ## فهرست
 
 - [معرفی](#معرفی)
-- [تغییرات نسخه 2.1.4](#تغییرات-نسخه-214)
+- [تغییرات نسخه 2.1.5](#تغییرات-نسخه-215)
 - [موتور ۱ — Xray](#موتور-۱--xray)
 - [موتور ۲ — Tor](#موتور-۲--tor)
 - [موتور ۳ — UAC PoW](#موتور-۳--uac-pow)
+- [موتور ۴ — UAC Direct](#موتور-۴--uac-direct)
+- [موتور ۵ — Foxy](#موتور-۵--foxy)
 - [سرعت و امکانات روزمره](#سرعت-و-امکانات-روزمره)
 - [کدام APK را دانلود کنم؟](#کدام-apk-را-دانلود-کنم)
 - [شروع سریع](#شروع-سریع)
@@ -41,17 +43,27 @@
 
 ‏UAC SNI Spoofer یک کلاینت متن‌باز اندروید است که از <code>VpnService</code> و پردازش بومی TUN استفاده می‌کند. در <strong>تنظیمات کلی ← موتور پردازش TUN</strong> می‌توانید گزینهٔ پایدار یا Zeptun آزمایشی را برای Xray، Tor و UAC PoW انتخاب کنید. انتخاب از اتصال بعدی VPN اعمال می‌شود. گزینهٔ پایدار از HEV برای Tor و PoW و از TUN داخلی Xray برای Xray استفاده می‌کند.
 
-| | موتور ۱ — <code>Xray</code> | موتور ۲ — <code>Tor</code> | موتور ۳ — <code>UAC PoW</code> |
-|---|---|---|---|
-| هسته | <code>Xray</code> (‏VLESS / VMess / Trojan) | <code>Tor</code> + پل‌های <code>WebTunnel</code> | <code>Aether</code> (‏Rust، ‏WARP MASQUE h2) + <code>Psiphon</code> |
-| نیاز به کانفیگ | ندارد (حالت خودکار)؛ کانفیگ خودتان هم کار می‌کند | ندارد | ندارد |
-| مناسب برای | سریع‌ترین استفاده‌ی روزمره | وقتی مسیرهای دیگر بسته‌اند | خطوطی که کانفیگ‌ها مدام از کار می‌افتند |
+| | موتور ۱ — <code>Xray</code> | موتور ۲ — <code>Tor</code> | موتور ۳ — <code>UAC PoW</code> | موتور ۴ — <code>UAC Direct</code> | موتور ۵ — <code>Foxy</code> |
+|---|---|---|---|---|---|
+| هسته | <code>Xray</code> (‏VLESS / VMess / Trojan) | <code>Tor</code> + پل‌های <code>WebTunnel</code> | <code>Aether</code> (‏Rust، ‏WARP MASQUE h2) + <code>Psiphon</code> | <code>Xray</code> بومی، بدون سرور | لبه‌های <code>Fastly</code> موزیلا با ‏HTTP/2 CONNECT |
+| نیاز به کانفیگ | ندارد (حالت خودکار)؛ کانفیگ خودتان هم کار می‌کند | ندارد | ندارد | ندارد | حساب فایرفاکس |
+| مناسب برای | سریع‌ترین استفاده‌ی روزمره | وقتی مسیرهای دیگر بسته‌اند | خطوطی که کانفیگ‌ها مدام از کار می‌افتند | سایت‌هایی که ‏TLS مستقیم را جواب می‌دهند | وقتی بقیه‌ی مسیرها بسته‌اند |
 
 رابط کاربری کاملاً فارسی و انگلیسی (راست‌به‌چپ و چپ‌به‌راست) است و با <code>Jetpack Compose</code> و <code>Material 3</code> ساخته شده.
 
-## تغییرات نسخه 2.1.4
+## تغییرات نسخه 2.1.5
 
-یادداشت‌ها و تغییرات کامل را در [صفحهٔ آخرین رلیز](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest) بخوانید.
+### موتور پنجم — Foxy
+
+این نسخه موتور پنجم را اضافه می‌کند: <code>Foxy</code> از زیرساخت شبکه‌ی خود Mozilla رد می‌شود، نه از سروری که ما اجرا کنیم. با حساب فایرفاکس وارد می‌شوید، برنامه نشست را به یک دسترسی عبور تبدیل می‌کند و ترافیک هر اتصال در قالب استریم‌های <code>HTTP/2 CONNECT</code> به لبه‌های <code>Fastly</code> می‌رود؛ چیزی که از دستگاه بیرون می‌رود یک اتصال <code>TLS</code> معمولی به میزبان <code>mozillavpn.net</code> است.
+
+- **Account Handoff:** ورود با حساب فایرفاکس از طریق device flow با <code>PKCE</code> و کلیدهای محدودشده، و نگه‌داری نشست در حافظه‌ی رمزشده.
+- **Trusted Edge Routing:** فهرست سرور، کشور و شهر خروجی و دسترسی عبور از سرویس <code>Guardian</code>، با مسیر پشتیبان در صورت مسدود بودن مسیر اصلی.
+- **TLS Split Handshake:** دست‌دهی <code>TLS 1.3</code> با <code>ALPN</code> برابر <code>h2</code> و تقسیم <code>ClientHello</code> در محدوده‌ی <code>SNI</code>، با حالت‌های جایگزین تقسیم و بازگشت خودکار به دست‌دهی ساده.
+- **HTTP/2 CONNECT:** پیاده‌سازی اختصاصی <code>HTTP/2</code> شامل <code>HPACK</code>، کنترل جریان، <code>PING</code> نگه‌دارنده و تخلیه‌ی کنترل‌شده هنگام <code>GOAWAY</code>؛ هر اتصال یک استریم است و همه روی یک نشست مشترک سوار می‌شوند.
+- **Dual Session:** امکان دو نشست هم‌زمان برای پخش موازی و تأخیر کمتر.
+- **IP Address Type:** خودکار، <code>IPv4</code>، <code>IPv6</code> یا هر دو، با ترتیب و فیلتر واقعی در زمان resolve.
+- **Exit Location و Live Path:** انتخاب کشور و شهر خروجی، خواندن <code>IP</code> خروجی از رله‌ی زنده و نمایش زنده‌ی همه‌ی مراحل اتصال از ورود تا اولین استریم.
 
 <details>
 <summary>خلاصهٔ تغییرات قدیمی 2.0.8</summary>
@@ -90,6 +102,19 @@
 
 بدون نیاز به کانفیگ: هسته‌ی بومی Rust به نام <code>Aether</code> یک مسیر WARP روی MASQUE ‏(HTTP/2) می‌سازد و <code>Psiphon</code> از داخل آن عبور می‌کند. کشور خروجی را انتخاب کنید یا روی «خودکار» بگذارید. تنظیمات و مسیر زنده‌ی خودش را دارد.
 
+## موتور ۴ — UAC Direct
+
+بدون سرور و بدون کانفیگ: ترافیک مستقیم به مقصد می‌رود و ترفندهای ‏TLS همان مسیر معمولی را باز می‌کنند. مناسب سایت‌هایی که به اتصال مستقیم جواب می‌دهند.
+
+## موتور ۵ — Foxy
+
+‏Foxy از زیرساخت وی‌پی‌ان خود موزیلا رد می‌شود. با حساب فایرفاکس وارد می‌شوید، برنامه آن نشست را به یک ‏proxy pass تبدیل می‌کند و هر اتصال به شکل یک استریم ‏HTTP/2 CONNECT به لبه‌های ‏Fastly موزیلا می‌رود؛ چیزی که از دستگاه بیرون می‌رود ‏TLS به یک هاست <code>mozillavpn.net</code> است. تقسیم هلو‌ی ‏TLS، نوع آدرس ‏IP، انتخاب کشور و شهر خروجی، مسیر زنده و تنظیمات کامل موتور در دسترس است.
+
+- تقسیم <code>ClientHello</code>: خودکار، اولین بایت، دو رکورد یا خاموش.<br>
+- تعداد تلاش لبه، <code>PING</code> نگه‌دارنده و اتصال خودکار مجدد.<br>
+- پروکسی بالادستی، پورت <code>SOCKS</code> محلی و انتخاب حالت تونل یا پروکسی.<br>
+- کشور و شهر خروجی، دیالوگ <code>IP</code> خروجی و دفترچه‌ی مسیر زنده.
+
 ## سرعت و امکانات روزمره
 
 - **سایت‌های ایرانی مستقیم**: بدون VPN و سریع‌تر باز می‌شوند.
@@ -108,18 +133,18 @@
 
 | فایل | مناسب برای |
 |---|---|
-| <code>UAC-2.1.4-arm64-v8a.apk</code> | **تقریباً همه‌ی گوشی‌ها** (پیشنهادی) |
-| <code>UAC-2.1.4-armeabi-v7a.apk</code> | گوشی‌های قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.4-x86_64.apk</code> | شبیه‌سازهای کامپیوتر (مثل LDPlayer) |
-| <code>UAC-2.1.4-x86.apk</code> | شبیه‌سازهای قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.4-universal.apk</code> | همه‌ی دستگاه‌ها (حجم بیشتر) |
+| <code>UAC-2.1.5-arm64-v8a.apk</code> | **تقریباً همه‌ی گوشی‌ها** (پیشنهادی) |
+| <code>UAC-2.1.5-armeabi-v7a.apk</code> | گوشی‌های قدیمی ۳۲ بیتی |
+| <code>UAC-2.1.5-x86_64.apk</code> | شبیه‌سازهای کامپیوتر (مثل LDPlayer) |
+| <code>UAC-2.1.5-x86.apk</code> | شبیه‌سازهای قدیمی ۳۲ بیتی |
+| <code>UAC-2.1.5-universal.apk</code> | همه‌ی دستگاه‌ها (حجم بیشتر) |
 
 ## شروع سریع
 
 ۱. فایل APK مناسب دستگاهتان را نصب کنید.<br>
 ۲. برنامه را باز کنید؛ موتور ۱ (‏Xray) روی **خودکار** به‌طور پیش‌فرض انتخاب شده.<br>
 ۳. **اتصال** را بزنید و اجازه‌ی VPN را بدهید.<br>
-۴. اگر وصل نشد، از انتخاب‌گر بالای صفحه موتور ۲ (‏Tor) یا ۳ (‏PoW) را امتحان کنید.
+۴. اگر وصل نشد، از انتخاب‌گر بالای صفحه موتور ۲ (‏Tor)، ۳ (‏PoW)، ۴ (‏Direct) یا ۵ (‏Foxy) را امتحان کنید.
 
 ## پیش‌نیازها
 
@@ -144,7 +169,7 @@ cd UAC-SNI-Spoofer-Android
 
 <div dir="rtl">
 
-ساخت نسخه‌ی Release به فایل <code>signing.properties</code> نیاز دارد. نمونه در <code>signing.properties.example</code> است. مرحله‌ی <code>preBuild</code> فایل‌های هسته را برای معماری‌های پشتیبانی‌شده، در صورت نیاز، می‌سازد. موتور ۳ از <code>libaether.so</code> و موتور ۴ از [<code>libDirect.so</code>](core/direct/README.md) استفاده می‌کند.
+ساخت نسخه‌ی Release به فایل <code>signing.properties</code> نیاز دارد. نمونه در <code>signing.properties.example</code> است. مرحله‌ی <code>preBuild</code> فایل‌های هسته را برای معماری‌های پشتیبانی‌شده، در صورت نیاز، می‌سازد. موتور ۳ از <code>libaether.so</code>، موتور ۴ از [<code>libDirect.so</code>](core/direct/README.md) و موتور ۵ از هسته‌ی باندل‌شده در خود ‏APK استفاده می‌کند.
 
 ## پرسش‌های رایج
 
