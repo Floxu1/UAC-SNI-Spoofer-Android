@@ -57,6 +57,10 @@ x86_64      494154A10429A43494D14AC1A78F44870206121D6E8AFBEE6ED94CF3CF68999A
 
 ## UAC Direct Core
 
+- Copyright: (c) 2026 Floxu1 (behroozuac), for original UAC-authored contributions only
+- Original project: https://github.com/Floxu1/UAC-SNI-Spoofer-Android
+- Additional terms for those contributions: [core/direct/NOTICE.md](core/direct/NOTICE.md)
+- Third-party code retains its original authorship, copyright notices, and licenses
 - Artifact: `libDirect.so` for Engine 4, with a separate Android JNI bridge
 - Source attribution: includes transport primitives adapted from the Aether project
 - Modifications: separated the Engine 4 route and Android entry point on 2026-11-21
@@ -91,3 +95,13 @@ The manual ClientHello fragmentation presets are adapted from [patterniha/Server
 - Bundled license: `app/src/main/assets/byedpi-LICENSE.txt`
 - Build script: `scripts/vendor-byedpi.ps1`
 - Upstream: https://github.com/hufrea/byedpi
+
+### Direct preset license compatibility
+
+The upstream [Serverless-for-Iran GPLv3 license](https://github.com/patterniha/Serverless-for-Iran/blob/main/LICENSE)
+and [MITM-DomainFronting GPLv3 license](https://github.com/patterniha/MITM-DomainFronting/blob/main/LICENSE)
+remain applicable to any incorporated material from those projects, including
+historical Direct preset adaptations. Their original authorship is retained;
+Floxu1's copyright notice covers UAC-authored contributions only.
+[AGPL-3.0 section 13](https://spdx.org/licenses/AGPL-3.0-only.html) permits
+combination with GPLv3 without replacing the GPLv3 license on upstream portions.

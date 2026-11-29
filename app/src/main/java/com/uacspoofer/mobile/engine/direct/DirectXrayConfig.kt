@@ -1,3 +1,11 @@
+// UAC Direct Core
+// Copyright (c) 2026 Floxu1 (behroozuac) - UAC-authored contributions only.
+// SPDX-License-Identifier: AGPL-3.0-only AND GPL-3.0-only
+// Section 7 terms apply to UAC-authored contributions, not to upstream GPL presets.
+// Additional terms: core/direct/NOTICE.md (repository root; AGPL-3.0 sections 7(b), 7(c)).
+// Preset attribution: patterniha projects; see THIRD_PARTY_NOTICES.md.
+// Third-party rights and attributions are preserved.
+
 package com.uacspoofer.mobile.engine.direct
 
 import com.uacspoofer.mobile.vpn.AdaptiveDnsResolver
