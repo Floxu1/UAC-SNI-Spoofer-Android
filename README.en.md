@@ -26,6 +26,7 @@
 - [Engine 1 — Xray](#engine-1--xray)
 - [Engine 2 — Tor](#engine-2--tor)
 - [Engine 3 — UAC PoW](#engine-3--uac-pow)
+- [Engine 4 — UAC Direct](#engine-4--uac-direct)
 - [Speed & everyday features](#speed--everyday-features)
 - [Which APK should I download?](#which-apk-should-i-download)
 - [Quick start](#quick-start)
@@ -87,6 +88,16 @@ Also included: your own `VLESS` / `VMess` / `Trojan` configs (file, text, clipbo
 ## Engine 3 — UAC PoW
 
 No configs needed: the native Rust core `Aether` raises a WARP leg over MASQUE (HTTP/2) and `Psiphon` runs through it. Pick an exit country or leave it on Auto. It has its own settings and live route view.
+
+## Engine 4 — UAC Direct
+
+[UAC Direct Core](core/direct/README.md) and its Direct-specific Android integration
+originate in [UAC SNI Spoofer Android](https://github.com/Floxu1/UAC-SNI-Spoofer-Android).
+Copyright (c) 2026 **Floxu1 (behroozuac)** applies to the original UAC-authored
+contributions only. The core uses [AGPL-3.0-only](core/direct/LICENSE), with
+[NOTICE.md](core/direct/NOTICE.md) specifying additional terms for attribution,
+truthful origin, and identifying modified versions. Aether and other third-party
+code retain their authors' rights and licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Speed & everyday features
 

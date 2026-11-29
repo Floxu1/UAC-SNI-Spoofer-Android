@@ -1,4 +1,11 @@
 #![allow(dead_code)]
+// UAC Direct integration additions.
+// Copyright (c) 2026 Floxu1 (behroozuac) - UAC Direct contributions only.
+// SPDX-License-Identifier: AGPL-3.0-only
+// The license identifier and additional terms cover UAC Direct contributions only.
+// Additional terms: core/direct/NOTICE.md (repository root; AGPL-3.0 sections 7(b), 7(c)).
+// Pre-existing and third-party authorship, rights, and licenses are preserved.
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -46,6 +46,19 @@ x86_64      494154A10429A43494D14AC1A78F44870206121D6E8AFBEE6ED94CF3CF68999A
 - Bundled license and trademark notice: `core/aether/LICENSE` and `core/aether/TRADEMARK.md`
 - Location: `core/aether/` (plus `core/quiche/` for QUIC)
 
+## UAC Direct Core
+
+- Copyright: (c) 2026 Floxu1 (behroozuac), for original UAC-authored contributions only
+- Original project: https://github.com/Floxu1/UAC-SNI-Spoofer-Android
+- Additional terms for those contributions: [core/direct/NOTICE.md](core/direct/NOTICE.md)
+- Third-party code retains its original authorship, copyright notices, and licenses
+- Artifact: `libDirect.so` for Engine 4, with a separate Android JNI bridge
+- Source attribution: includes transport primitives adapted from the Aether project
+- Modifications: separated the Engine 4 route and Android entry point on 2026-11-21
+- License: AGPL-3.0-only, full text in `core/direct/LICENSE`
+- Corresponding source: `core/direct/`, shared transport sources in `core/aether/`,
+  and the Android build scripts `core/build-android.ps1` and `core/build-android.sh`
+
 ## Cloudflare quiche
 
 - Purpose: QUIC / HTTP/3 used by the WARP MASQUE path
@@ -68,3 +81,13 @@ The serverless direct-fragment approach of engine 4 (TLS ClientHello split 6/98/
 ## Engine 4 MITM Domain Fronting
 
 Google / ECH MITM re-pack follows the public MITM-DomainFronting Xray pattern by @patterniha (https://github.com/patterniha/MITM-DomainFronting). The app generates its own per-install CA; no files from that repo are bundled.
+
+### Direct preset license compatibility
+
+The upstream [Serverless-for-Iran GPLv3 license](https://github.com/patterniha/Serverless-for-Iran/blob/main/LICENSE)
+and [MITM-DomainFronting GPLv3 license](https://github.com/patterniha/MITM-DomainFronting/blob/main/LICENSE)
+remain applicable to any incorporated material from those projects, including
+historical Direct preset adaptations. Their original authorship is retained;
+Floxu1's copyright notice covers UAC-authored contributions only.
+[AGPL-3.0 section 13](https://spdx.org/licenses/AGPL-3.0-only.html) permits
+combination with GPLv3 without replacing the GPLv3 license on upstream portions.
