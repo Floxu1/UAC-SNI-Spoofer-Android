@@ -16,23 +16,24 @@ import com.uacspoofer.mobile.R
 
 internal val LocalHomePersian = staticCompositionLocalOf { false }
 
-private val VazirmatnUiFd = FontFamily(
+internal val VazirmatnUiFd = FontFamily(
     Font(R.font.vazirmatn_ui_fd_regular, FontWeight.Normal),
     Font(R.font.vazirmatn_ui_fd_medium, FontWeight.Medium),
     Font(R.font.vazirmatn_ui_fd_semibold, FontWeight.SemiBold),
     Font(R.font.vazirmatn_ui_fd_bold, FontWeight.Bold),
 )
 
-/** Forces a Persian paragraph, even inside an LTR Compose layout. */
 private const val RLM = '\u200F'
 
-/** Left-to-right isolate so English terms stay one unit inside RTL. */
 private const val LRI = '\u2068'
 private const val PDI = '\u2069'
 
 @Composable
 internal fun homeText(english: String, persian: String): String =
     if (LocalHomePersian.current) localizePersian(persian) else english
+
+internal fun homeText(isPersian: Boolean, english: String, persian: String): String =
+    if (isPersian) localizePersian(persian) else english
 
 @Composable
 internal fun homeLocalizedFont(): FontFamily? =
@@ -51,11 +52,6 @@ internal fun homeLocalizedTextStyle(base: TextStyle = LocalTextStyle.current): T
 
 internal fun homeLtr(value: String): String = "$LRI$value$PDI"
 
-/**
- * The Persian UI font draws Persian digits. Inside left-to-right isolated runs
- * (addresses, ports, protocol versions) switch to the default font so values
- * like 162.159.198.1:1701 or HTTP/2 keep Latin digits.
- */
 internal fun homeLatinDigits(text: String): AnnotatedString = buildAnnotatedString {
     append(text)
     val latin = SpanStyle(fontFamily = FontFamily.Default)
@@ -140,5 +136,4 @@ private fun Char.isAsciiLetterOrDigit(): Boolean =
     this in 'A'..'Z' || this in 'a'..'z' || this in '0'..'9'
 
 private fun Char.isAsciiTechnicalChar(): Boolean =
-    // Paired brackets must stay together in the surrounding paragraph's bidi run.
     isAsciiLetterOrDigit() || this in "/+_#@%&=\\|-'\""
