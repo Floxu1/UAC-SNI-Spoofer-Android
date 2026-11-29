@@ -1,0 +1,31 @@
+# UAC Direct integration additions.
+# Copyright (c) 2026 Floxu1 (behroozuac) - UAC Direct contributions only.
+# SPDX-License-Identifier: AGPL-3.0-only
+# The license identifier and additional terms cover UAC Direct contributions only.
+# Additional terms: core/direct/NOTICE.md (repository root; AGPL-3.0 sections 7(b), 7(c)).
+# Pre-existing and third-party authorship, rights, and licenses are preserved.
+
+[package]
+name = "uac-direct-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "AGPL-3.0-only"
+authors = ["Floxu1 (behroozuac)"]
+repository = "https://github.com/Floxu1/UAC-SNI-Spoofer-Android"
+
+[lib]
+name = "Direct"
+crate-type = ["cdylib"]
+
+[dependencies]
+route_support = { package = "aether", path = "../aether", default-features = false, features = ["direct-support"] }
+tokio = { version = "1.52", features = ["net", "rt", "sync", "time"] }
+futures = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
