@@ -49,10 +49,12 @@ class TorRcWriterTest {
             webtunnelPlugin = null,
             bridges = emptyList(),
         )
-        assertTrue(rc.contains("SocksPort 127.0.0.1:19050"))
-        assertTrue(rc.contains("IsolateDestAddr"))
+        assertTrue(
+            rc.contains("SocksPort 127.0.0.1:${TorEngineSettings.DEFAULT.daemonSocksPort}"),
+        )
         assertTrue(rc.contains("LearnCircuitBuildTimeout 1"))
-        assertTrue(rc.contains("ControlPort 127.0.0.1:19051"))
+        assertTrue(rc.contains("IsolateDestAddr"))
+        assertTrue(rc.contains("ControlPort 127.0.0.1:${TorEngineSettings.DEFAULT.controlPort}"))
         assertTrue(rc.contains("ClientOnly 1"))
         assertTrue(rc.contains("RunAsDaemon 0"))
         assertFalse(rc.contains("Sandbox"))

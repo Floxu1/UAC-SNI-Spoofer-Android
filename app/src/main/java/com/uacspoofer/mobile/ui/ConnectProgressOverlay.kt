@@ -1,5 +1,9 @@
 package com.uacspoofer.mobile.ui
 
+import com.uacspoofer.mobile.engine.foxy.FoxyPhase
+import com.uacspoofer.mobile.engine.foxy.FoxyStage
+import com.uacspoofer.mobile.engine.foxy.FoxyStatusStore
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
@@ -94,7 +98,7 @@ import com.uacspoofer.mobile.ui.theme.UacThemeState
 import com.uacspoofer.mobile.ui.theme.styleTokens
 import kotlinx.coroutines.delay
 
-enum class ConnectOverlayEngine { TOR, POW, DIRECT, GENERIC }
+enum class ConnectOverlayEngine { TOR, POW, FOXY, DIRECT, GENERIC }
 
 private enum class OverlayMode { HIDDEN, CONNECTING, SUCCESS, FAILED }
 
@@ -124,10 +128,6 @@ private data class OverlayData(
     val bootstrapping: Boolean = false,
 )
 
-/**
- * Compact floating connect-progress card for the dashboard. It only collects StateFlows the engines
- * already publish, and only while shown; the 1 s elapsed-clock ticker runs only while connecting.
- */
 @Composable
 internal fun ConnectProgressOverlay(
     state: ConnectionState,
@@ -165,7 +165,6 @@ internal fun ConnectProgressOverlay(
                 endedAt = System.currentTimeMillis()
                 mode = OverlayMode.FAILED
             }
-            // User cancelled (or engine stopped) mid-connect: just hide.
             ConnectionState.DISCONNECTED, ConnectionState.DISCONNECTING ->
                 if (mode != OverlayMode.FAILED) mode = OverlayMode.HIDDEN
         }
@@ -225,6 +224,29 @@ internal fun ConnectProgressOverlay(
                     0L,
                 )
             }
+            ConnectOverlayEngine.FOXY -> {
+                val status by FoxyStatusStore.status.collectAsStateWithLifecycle()
+                val steps = ConnectProgressModel.foxySteps(status)
+                val focused = steps.getOrNull(ConnectProgressModel.focusIndex(steps))?.detail.orEmpty()
+                val raw = if (status.detail.isNotBlank()) status.detail else focused
+                val persian = LocalHomePersian.current
+                val stage = status.currentStage
+                val localized = if (stage != null) {
+                    FoxyStageCopy.progress(stage, persian)
+                } else {
+                    FoxyStatusCopy.stage(status.phase, persian)
+                }
+                val detail = if (localized != null && mode != OverlayMode.FAILED) {
+                    if (status.edgeHost.isNotBlank() && stage != null && stage.ordinal >= FoxyStage.TLS.ordinal) {
+                        "$localized · ${status.edgeHost}"
+                    } else {
+                        localized
+                    }
+                } else {
+                    raw
+                }
+                OverlayData(steps, detail, 0L)
+            }
             ConnectOverlayEngine.DIRECT -> {
                 val status = checkNotNull(directStatus)
                 val scan = status.ipScan
@@ -267,7 +289,6 @@ internal fun ConnectProgressOverlay(
             }
             now = System.currentTimeMillis()
         }
-        // Prefer the engine's own start time when it belongs to this attempt.
         val begin = if (data.engineStart > 0L && kotlin.math.abs(data.engineStart - startedAt) < 10_000L) {
             minOf(data.engineStart, startedAt)
         } else {
@@ -292,6 +313,7 @@ internal fun ConnectProgressOverlay(
         val engineName = when (engine) {
             ConnectOverlayEngine.TOR -> "Tor"
             ConnectOverlayEngine.POW -> "UAC PoW"
+            ConnectOverlayEngine.FOXY -> "Foxy"
             ConnectOverlayEngine.DIRECT -> "UAC Direct"
             ConnectOverlayEngine.GENERIC -> if (data.bootstrapping) "Auto" else ""
         }

@@ -62,13 +62,15 @@ class PowEngineIsolationTest {
         assertFalse(pow.isTor)
         assertFalse(EngineMode.XRAY_CF.isPow)
         assertFalse(EngineMode.TOR_WEBTUNNEL.isPow)
+        assertFalse(EngineMode.UAC_FOXY.isPow)
     }
 
     @Test
     fun homeToggleCyclesThreeEnginesWithoutSkippingPow() {
         assertEquals(EngineMode.TOR_WEBTUNNEL, EngineMode.XRAY_CF.next())
         assertEquals(EngineMode.UAC_POW, EngineMode.TOR_WEBTUNNEL.next())
-        assertEquals(EngineMode.UAC_DIRECT, EngineMode.UAC_POW.next())
+        assertEquals(EngineMode.UAC_FOXY, EngineMode.UAC_POW.next())
+        assertEquals(EngineMode.UAC_DIRECT, EngineMode.UAC_FOXY.next())
         assertEquals(EngineMode.XRAY_CF, EngineMode.UAC_DIRECT.next())
     }
 
@@ -179,7 +181,6 @@ class PowEngineIsolationTest {
         assertEquals(PowPsiphonProtocols.CHAINED_LIGHT_TIMEOUT_SECONDS, chained[0].timeoutSeconds)
         assertTrue(chained[0].timeoutSeconds < PowPsiphonProtocols.LADDER[1].timeoutSeconds)
         assertEquals("F,A", PowPsiphonProtocols.signature(direct = false))
-        // Direct Psiphon keeps the original fronted-first order.
         assertEquals(PowPsiphonProtocols.LADDER, PowPsiphonProtocols.ladder(direct = true))
         assertEquals("A,F", PowPsiphonProtocols.signature(direct = true))
         assertEquals(listOf("IR"), PowPsiphonProtocols.SPLIT_TUNNEL_REGIONS)
@@ -439,7 +440,6 @@ class PowQualityPolicyTest {
 
     @Test
     fun passiveCheckUsesLowQuartileAndFourStrikes() {
-        // One queued download (900, 1400 ms) must not drag the stat up.
         assertEquals(90L, PowQualityPolicy.p25(listOf(80, 90, 110, 120, 900, 1_400, 100, 95)))
         assertEquals(80L, PowQualityPolicy.p25(listOf(80, 120, 900)))
         assertEquals(0L, PowQualityPolicy.p25(listOf(0, -3)))
