@@ -2,7 +2,7 @@
 
 <img width="1672" height="941" alt="UAC SNI Spoofer" src="https://github.com/user-attachments/assets/f99d9c99-a01b-43f7-b3f1-f4077d45cf27" />
 
-# UAC SNI Spoofer — Android
+# UAC Foxy — Android
 
 **Five tunnel engines in one bilingual Android app: Xray with one-tap auto config, Tor with WebTunnel bridges, UAC PoW (Psiphon over WARP), UAC Direct and Foxy (Firefox VPN).**
 
@@ -131,11 +131,11 @@ Download from **[Releases](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/rel
 
 | File | Use it for |
 |---|---|
-| `UAC-2.1.5-arm64-v8a.apk` | **Almost every phone** (recommended) |
-| `UAC-2.1.5-armeabi-v7a.apk` | Old 32-bit phones |
-| `UAC-2.1.5-x86_64.apk` | Emulators on PC (e.g. LDPlayer) |
-| `UAC-2.1.5-x86.apk` | Old 32-bit emulators |
-| `UAC-2.1.5-universal.apk` | Any device (larger file) |
+| `UAC-1.0.0-arm64-v8a.apk` | **Almost every phone** (recommended) |
+| `UAC-1.0.0-armeabi-v7a.apk` | Old 32-bit phones |
+| `UAC-1.0.0-x86_64.apk` | Emulators on PC (e.g. LDPlayer) |
+| `UAC-1.0.0-x86.apk` | Old 32-bit emulators |
+| `UAC-1.0.0-universal.apk` | Any device (larger file) |
 
 ## Quick start
 

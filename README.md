@@ -2,7 +2,7 @@
 
 <img width="1672" height="941" alt="UAC SNI Spoofer" src="https://github.com/user-attachments/assets/f99d9c99-a01b-43f7-b3f1-f4077d45cf27" />
 
-# UAC SNI Spoofer — اندروید
+# UAC Foxy — اندروید
 
 **پنج موتور اتصال در یک برنامه‌ی دوزبانه: Xray با کانفیگ خودکار یک‌لمسی، Tor با پل‌های WebTunnel، UAC PoW (سایفون روی وارپ)، UAC Direct و Foxy (وی‌پی‌ان فایرفاکس)**
 
@@ -133,11 +133,11 @@
 
 | فایل | مناسب برای |
 |---|---|
-| <code>UAC-2.1.5-arm64-v8a.apk</code> | **تقریباً همه‌ی گوشی‌ها** (پیشنهادی) |
-| <code>UAC-2.1.5-armeabi-v7a.apk</code> | گوشی‌های قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.5-x86_64.apk</code> | شبیه‌سازهای کامپیوتر (مثل LDPlayer) |
-| <code>UAC-2.1.5-x86.apk</code> | شبیه‌سازهای قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.5-universal.apk</code> | همه‌ی دستگاه‌ها (حجم بیشتر) |
+| <code>UAC-1.0.0-arm64-v8a.apk</code> | **تقریباً همه‌ی گوشی‌ها** (پیشنهادی) |
+| <code>UAC-1.0.0-armeabi-v7a.apk</code> | گوشی‌های قدیمی ۳۲ بیتی |
+| <code>UAC-1.0.0-x86_64.apk</code> | شبیه‌سازهای کامپیوتر (مثل LDPlayer) |
+| <code>UAC-1.0.0-x86.apk</code> | شبیه‌سازهای قدیمی ۳۲ بیتی |
+| <code>UAC-1.0.0-universal.apk</code> | همه‌ی دستگاه‌ها (حجم بیشتر) |
 
 ## شروع سریع
 

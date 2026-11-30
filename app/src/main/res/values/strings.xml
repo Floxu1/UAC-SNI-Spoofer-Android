@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">UAC SNI Spoofer</string>
-    <string name="vpn_channel_name">UAC SNI Spoofer Connection</string>
+    <string name="app_name">UAC Foxy</string>
+    <string name="vpn_channel_name">UAC Foxy Connection</string>
     <string name="vpn_channel_description">Tunnel and proxy connection status</string>
     <string name="vpn_connecting_notification">Connecting with UAC SNI…</string>
 <string name="vpn_connected_notification">UAC SNI VPN connected</string>
@@ -17,7 +17,7 @@
     <string name="notification_resume">Resume</string>
     <string name="vpn_paused_notification">Paused — traffic is not going through the tunnel</string>
     <string name="proxy_paused_notification">Paused — SOCKS traffic is direct</string>
-    <string name="quick_settings_tile_label">UAC SNI Spoofer</string>
+    <string name="quick_settings_tile_label">UAC Foxy</string>
     <string name="quick_settings_tile_connected">Connected</string>
     <string name="quick_settings_tile_connecting">Connecting</string>
     <string name="quick_settings_tile_disconnecting">Disconnecting</string>
