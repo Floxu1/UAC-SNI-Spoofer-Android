@@ -88,6 +88,26 @@ jobs:
         shell: bash
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
+      - name: Restore signing key from secrets
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.UAC_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.UAC_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.UAC_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.UAC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "Secret UAC_KEYSTORE_B64 is not set for this repo"; exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > uac-release.jks
+          cat > signing.properties <<PROPS
+          storeFile=uac-release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          PROPS
+
       - name: Build release APK (signed)
         shell: bash
         run: |

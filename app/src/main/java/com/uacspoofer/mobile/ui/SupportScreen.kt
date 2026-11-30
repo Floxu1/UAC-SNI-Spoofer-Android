@@ -122,7 +122,7 @@ internal fun SupportScreen(
                 item {
                     SupportLinkCard(
                         title = homeText("GitHub Project", "پروژه ${supportLtr("GitHub")}"),
-                        address = "Floxu1/UAC-SNI-Spoofer-Android",
+                        address = "ddanialb/UAC-SNI-Spoofer-Android-foxy",
                         icon = Icons.Outlined.NewReleases,
                         accent = SupportPurple,
                         onClick = { openExternalLink(context, AppUpdateManager.REPOSITORY_URL) },

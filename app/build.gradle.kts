@@ -40,11 +40,11 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.uacspoofer.mobile"
+        applicationId = "com.uacspoofer.foxy"
         minSdk = 24
         targetSdk = 35
-        versionCode = 593
-        versionName = "2.1.5"
+        versionCode = 4
+        versionName = "1.0.0"
 
         buildConfigField("boolean", "TV_MODE", "false")
         buildConfigField("boolean", "GPS_MOCK_TEST", "false")
