@@ -49,6 +49,7 @@ internal object DirectH2Profiles {
         }
     }
 
+    @Synchronized
     fun save(context: Context, network: NetworkFingerprint, source: String, peer: String, options: JSONObject) {
         if (network.networkHandle < 0) return
         val normalized = ipv4H2Peer(peer) ?: return
@@ -58,15 +59,27 @@ internal object DirectH2Profiles {
             .put("peer", normalized)
             .put("settings", JSONObject().apply {
                 h2Keys.forEach { key -> options.opt(key)?.let { put(key, it) } }
+                if (source == "direct") put("direct_android_identity", options.optBoolean("direct_android_identity"))
             })
-        prefs(context).edit().putString(source, entry.toString()).apply()
+        val preferences = prefs(context)
+        val key = if (source == "direct") "direct/" + network.exactStorageKey() else source
+        val edit = preferences.edit()
+        if (source == "direct" && !preferences.contains(key)) {
+            val direct = preferences.all.filterKeys { it.startsWith("direct/") }
+            if (direct.size >= 16) {
+                direct.minByOrNull { runCatching { JSONObject(it.value.toString()).getLong("at") }.getOrDefault(0L) }
+                    ?.let { edit.remove(it.key) }
+            }
+        }
+        edit.putString(key, entry.toString()).apply()
     }
 
     fun find(context: Context, network: NetworkFingerprint?, excludedIp: String?): Profile? {
         if (network == null || network.networkHandle < 0) return null
         val preferences = prefs(context)
-        for (source in listOf("direct", "pow")) {
-            val entry = runCatching { JSONObject(preferences.getString(source, null) ?: "") }
+        for (key in listOf("direct/" + network.exactStorageKey(), "direct")) {
+            val source = key.substringBefore('/')
+            val entry = runCatching { JSONObject(preferences.getString(key, null) ?: "") }
                 .getOrNull() ?: continue
             val verifiedAt = entry.optLong("at")
             val networkKey = entry.optString("network")
@@ -78,6 +91,17 @@ internal object DirectH2Profiles {
             return Profile(source, peer, settings, networkKey, verifiedAt)
         }
         return null
+    }
+
+    @Synchronized
+    fun forgetDirect(context: Context, networkKey: String) {
+        val p = prefs(context)
+        val saved = runCatching { JSONObject(p.getString("direct", "") ?: "") }.getOrNull()
+        val edit = p.edit().remove("direct/$networkKey")
+        if (saved?.optString("network") == networkKey) edit.remove("direct")
+        edit.apply()
+        val retry = context.getSharedPreferences("direct_h2_startup", Context.MODE_PRIVATE)
+        if (retry.getString("network", null) == networkKey) retry.edit().clear().apply()
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences("direct_verified_h2_profiles", Context.MODE_PRIVATE)

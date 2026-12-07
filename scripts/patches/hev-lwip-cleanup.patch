@@ -1,0 +1,11 @@
+diff --git a/src/hev-main.c b/src/hev-main.c
+--- a/src/hev-main.c
++++ b/src/hev-main.c
+@@ -80,6 +80,7 @@ hev_socks5_tunnel_main_inner (int tun_fd)
+     hev_socks5_tunnel_fini ();
+ 
+ free_task_sys:
++    lwip_fini ();
+     hev_task_system_fini ();
+ free_socks5_logger:
+     hev_socks5_logger_fini ();

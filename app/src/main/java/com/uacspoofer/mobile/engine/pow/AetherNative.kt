@@ -140,6 +140,8 @@ object AetherNative {
         return nativeStartProxy(config)
     }
 
+    internal fun lastResult(): String = nativeLastResult()
+
     fun stop(): Int {
         if (!loaded) return 0
         return nativeStop()

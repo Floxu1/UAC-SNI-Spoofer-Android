@@ -8,10 +8,13 @@ internal data class PowPsiphonStrategy(
     val label: String,
     val timeoutSeconds: Int,
     val preferredProtocols: List<String>,
+    val manual: Boolean = false,
     val configure: (JSONObject) -> Unit,
 )
 
 internal object PowPsiphonProtocols {
+    internal const val LIST_SIGNATURE_KEY = "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM="
+
     val FRONTED = listOf(
         "FRONTED-MEEK-OSSH",
         "FRONTED-MEEK-HTTP-OSSH",
@@ -103,7 +106,6 @@ internal object PowPsiphonProtocols {
             config.put("LimitTunnelProtocols", JSONArray(FRONTED))
             config.put("ConnectionWorkerPoolSize", 12)
             config.put("NetworkLatencyMultiplier", 1.5)
-            config.useCloudflareMeekFront()
         },
         PowPsiphonStrategy(
             name = "F",
@@ -131,6 +133,38 @@ internal object PowPsiphonProtocols {
         val light = LADDER.first { it.name == "F" }.copy(timeoutSeconds = CHAINED_LIGHT_TIMEOUT_SECONDS)
         val heavy = LADDER.first { it.name == "A" }
         return listOf(light, heavy)
+    }
+
+    private val masqueH2Auto = listOf(
+        PowPsiphonStrategy(
+            name = "native",
+            label = "Psiphon protocol selection",
+            timeoutSeconds = 180,
+            preferredProtocols = emptyList(),
+        ) { config ->
+            config.put("ConnectionWorkerPoolSize", 12)
+        },
+    )
+
+    fun selectedLadder(
+        direct: Boolean,
+        selection: String,
+        masqueH2: Boolean = false,
+    ): List<PowPsiphonStrategy> {
+        // Tunnel-core filters out protocols that it cannot dial through SOCKS.
+        // Keep one establish window so it can advance through its candidates.
+        if (!direct && masqueH2 && selection == "auto") return masqueH2Auto
+        val existing = ladder(direct)
+        val protocols = when (selection) {
+            "A", "F" -> return listOf(existing.first { it.name == selection }.copy(manual = true))
+            "U" -> listOf("UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH")
+            "S" -> listOf("SHADOWSOCKS-OSSH")
+            else -> return existing
+        }
+        val label = if (selection == "U") "Unfronted Meek" else "Shadowsocks"
+        return listOf(PowPsiphonStrategy(selection, label, 40, protocols, manual = true) { config ->
+            config.put("LimitTunnelProtocols", JSONArray(protocols))
+        })
     }
 
     fun signature(): String = LADDER.joinToString(",") { it.name }
@@ -162,6 +196,7 @@ internal object PowPsiphonProtocols {
         optimizedMode: Boolean = true,
         direct: Boolean = false,
         regionBias: Boolean = false,
+        warpChain: Boolean = false,
     ): String {
         val config = JSONObject().apply {
             put("PropagationChannelId", "FFFFFFFFFFFFFFFF")
@@ -175,7 +210,7 @@ internal object PowPsiphonProtocols {
             put("LocalSocksProxyPort", socksPort)
             put(
                 "RemoteServerListSignaturePublicKey",
-                "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=",
+                LIST_SIGNATURE_KEY,
             )
             put("ServerEntrySignaturePublicKey", "sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA=")
             put("ExchangeObfuscationKey", "DpXzloJk1Hw6aSzmKKky0xcahsEHubch81Mi6K0XMlU=")
@@ -202,6 +237,15 @@ internal object PowPsiphonProtocols {
             }
         }
         strategy.configure(config)
+        if (strategy.name == "A") {
+            if (warpChain && !direct) {
+                val tcpFronts = JSONArray(FRONTED.filter(CHAINABLE::contains))
+                config.put("LimitTunnelProtocols", tcpFronts)
+                config.put("InitialLimitTunnelProtocols", tcpFronts)
+            } else {
+                config.useCloudflareMeekFront()
+            }
+        }
         config.put("EstablishTunnelTimeoutSeconds", strategy.timeoutSeconds)
         if (!preferredRegion.isNullOrBlank()) {
             config.put("EgressRegion", preferredRegion)
@@ -220,7 +264,9 @@ internal object PowPsiphonProtocols {
             // Shadowsocks, which can finish a handshake on 443. Name lookup
             // stays on the network resolver: 5353 and 9953 are dropped.
             val meekOnly = strategy.preferredProtocols.all { it.startsWith("FRONTED-") }
-            val protocols = if (meekOnly) {
+            val protocols = if (strategy.name == "U" || strategy.name == "S") {
+                strategy.preferredProtocols
+            } else if (meekOnly) {
                 listOf("FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH")
             } else {
                 listOf("TLS-OSSH", "SHADOWSOCKS-OSSH")
@@ -249,6 +295,9 @@ internal object PowPsiphonProtocols {
                 config.put("InitialLimitTunnelProtocols", JSONArray(chainable))
             }
         }
+        // Downloaded tactics take precedence over config limits in this core.
+        // Manual measurements require a hard protocol boundary for cached servers too.
+        if (strategy.manual) config.put("DisableTactics", true)
         return config.toString()
     }
 

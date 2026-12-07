@@ -175,7 +175,7 @@ const IP_TCP_OVERHEAD: usize = 40 + 20;
 /// instead of merely diagnosed. Applied to both directions because the
 /// asymmetric case (we advertise small, the server advertises large) still
 /// leaves the inbound half broken.
-fn clamp_tcp_mss(packet: &mut [u8], max_inner: usize) -> bool {
+pub(crate) fn clamp_tcp_mss(packet: &mut [u8], max_inner: usize) -> bool {
     if packet.is_empty() {
         return false;
     }

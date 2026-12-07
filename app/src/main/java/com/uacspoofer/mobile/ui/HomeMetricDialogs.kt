@@ -75,6 +75,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.uacspoofer.mobile.engine.direct.OpenRungDirectory
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -655,21 +657,29 @@ internal fun HomePowCountryDialog(
     onManage: (() -> Unit)?,
     onDismissRequest: () -> Unit,
     direct: Boolean = false,
+    directProvider: com.uacspoofer.mobile.engine.direct.DirectExitProvider = com.uacspoofer.mobile.engine.direct.DirectExitProvider.AUTOMATIC,
+    openRung: Boolean = false,
 ) {
     val isPersian = LocalHomePersian.current
     val localizedFont = homeLocalizedFont()
     val nameLocale = if (isPersian) Locale("fa") else Locale.ENGLISH
     val current = PowRegions.normalize(selectedCode)
-    val codes = remember(current, direct) {
-        val available = if (direct) PowRegions.options(emptyList()) else PowRegions.RECOMMENDED
-        val extra = current.takeIf { it.isNotEmpty() && it !in available }
+    val available = if (direct) directCountries(directProvider, openRung = openRung, active = visible) else PowRegions.RECOMMENDED
+    val loading by OpenRungDirectory.loading.collectAsStateWithLifecycle()
+    val failed by OpenRungDirectory.failed.collectAsStateWithLifecycle()
+    val codes = remember(current, direct, available) {
+        val extra = current.takeIf { !direct && it.isNotEmpty() && it !in available }
         listOf(PowRegions.AUTOMATIC) + available + listOfNotNull(extra)
     }
     val firstRowFocus = remember { FocusRequester() }
     AnimatedHomeMetricDialog(
         visible = visible,
         title = homeText("Select country", "انتخاب کشور"),
-        subtitle = if (isPersian) {
+        subtitle = if (openRung && loading) {
+            homeText("Updating available countries…", "در حال دریافت کشورهای موجود…")
+        } else if (openRung && failed) {
+            homeText("Could not update countries. Reopen to retry.", "دریافت کشورها ناموفق بود. برای تلاش مجدد دوباره باز کنید.")
+        } else if (isPersian) {
             "${codes.size} کشور • برای انتخاب ضربه بزن"
         } else {
             "${codes.size} available • tap to select"
@@ -696,7 +706,7 @@ internal fun HomePowCountryDialog(
                     nameLocale = nameLocale,
                     selected = selected,
                     connected = connected && selected,
-                    direct = direct,
+                    provider = if (openRung) "OpenDirect" else if (direct) directProviderName(directProvider) else null,
                     onClick = { onSelect(code) },
                     modifier = if (index == 0) Modifier.focusRequester(firstRowFocus) else Modifier,
                 )
@@ -713,7 +723,8 @@ internal fun HomePowCountryDialog(
                 Icon(Icons.Outlined.Tune, null, tint = DialogBlue, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    homeText("Manage countries", "مدیریت کشورها"),
+                    if (openRung) homeText("Direct settings", "تنظیمات دایرکت")
+                    else if (direct) homeText("Exit Provider", "سرویس خروجی") else homeText("Manage countries", "مدیریت کشورها"),
                     color = DialogBlue,
                     fontSize = 11.sp,
                     fontFamily = localizedFont,
@@ -729,7 +740,7 @@ private fun HomePowCountryDialogRow(
     nameLocale: Locale,
     selected: Boolean,
     connected: Boolean,
-    direct: Boolean,
+    provider: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -743,8 +754,7 @@ private fun HomePowCountryDialogRow(
     }
     val iso = code.uppercase(Locale.US)
     val subtitle = when {
-        direct && automatic -> homeText("Direct Boost exit", "خروجی شتاب دایرکت")
-        direct -> homeText("Psiphon exit · $iso", "خروجی سایفون · $iso")
+        provider != null -> provider
         automatic -> homeText("Psiphon picks the best exit", "خروجی را Psiphon انتخاب می‌کند")
         else -> homeText("UAC PoW EXIT • $iso", "خروجی UAC PoW • $iso")
     }

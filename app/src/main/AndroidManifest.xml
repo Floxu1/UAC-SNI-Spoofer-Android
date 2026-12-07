@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android uses this declaration for its developer-options app picker. -->
     <uses-permission
         android:name="android.permission.ACCESS_MOCK_LOCATION"
@@ -127,5 +129,14 @@
             </intent-filter>
         </receiver>
         -->
+        <provider
+            android:name=".settings.DirectDomainExportProvider"
+            android:authorities="${applicationId}.direct-domain-exports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/direct_domain_export_paths" />
+        </provider>
     </application>
 </manifest>

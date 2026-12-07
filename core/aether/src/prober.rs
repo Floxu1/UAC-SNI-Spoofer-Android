@@ -5,7 +5,7 @@
 // Additional terms: core/direct/NOTICE.md (repository root; AGPL-3.0 sections 7(b), 7(c)).
 // Pre-existing and third-party authorship, rights, and licenses are preserved.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -495,7 +495,47 @@ pub fn note_probe_failure(error: &str) {
     }
 }
 
+pub(crate) enum GatewayPool {
+    Legacy,
+    AetherConsumerH2(Option<SocketAddr>),
+}
+
 pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<ProbeResult> {
+    hunt_best_gateway_excluding(probe, mode, &HashSet::new(), GatewayPool::Legacy).await
+}
+
+pub(crate) async fn hunt_best_gateway_excluding(
+    probe: &MasqueProbe,
+    mode: ScanMode,
+    excluded: &HashSet<SocketAddr>,
+    pool: GatewayPool,
+) -> Result<ProbeResult> {
+    hunt_gateway(probe, mode, excluded, pool, &[], &HashMap::new())
+        .await
+        .map(|(result, _)| result)
+}
+
+pub(crate) async fn hunt_pow_h2_gateway(
+    probe: &MasqueProbe,
+    mode: ScanMode,
+    assigned: Option<SocketAddr>,
+    names: &[String],
+    excluded: &HashMap<SocketAddr, HashSet<String>>,
+) -> Result<(ProbeResult, String)> {
+    let (result, sni) = hunt_gateway(
+        probe, mode, &HashSet::new(), GatewayPool::AetherConsumerH2(assigned), names, excluded,
+    ).await?;
+    Ok((result, sni.ok_or(AetherError::NoCleanEndpoint)?))
+}
+
+async fn hunt_gateway(
+    probe: &MasqueProbe,
+    mode: ScanMode,
+    excluded: &HashSet<SocketAddr>,
+    pool: GatewayPool,
+    h2_names: &[String],
+    rejected_routes: &HashMap<SocketAddr, HashSet<String>>,
+) -> Result<(ProbeResult, Option<String>)> {
     reset_identity_rejections();
     let mut st = mode.strategy();
     st.concurrency = crate::sysprofile::cap_concurrency(st.concurrency);
@@ -511,7 +551,18 @@ pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<Pr
         }
         effective_ip = IpScan::V4;
     }
-    let candidates = build_candidates(&st, &probe.ports, effective_ip);
+    let mut candidates = match pool {
+        GatewayPool::Legacy => build_candidates(&st, &probe.ports, effective_ip),
+        GatewayPool::AetherConsumerH2(assigned) => {
+            consumer_h2_candidates(effective_ip, st.sample_per_cidr, assigned)
+        }
+    };
+    candidates.retain(|&(ip, port)| !excluded.contains(&SocketAddr::new(ip, port)));
+    if !h2_names.is_empty() && effective_ip == IpScan::Both {
+        // Give IPv6 a turn in the first batch on IPv4-filtered networks.
+        let (v6, v4): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|(ip, _)| ip.is_ipv6());
+        candidates = v6.iter().take(3).copied().chain(v4).chain(v6.iter().skip(3).copied()).collect();
+    }
 
     log::info!(
         "[*] scan mode={} ip={} candidates={} ports={:?} concurrency={} per_probe={:?} budget={:?}",
@@ -524,18 +575,29 @@ pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<Pr
         st.overall_deadline,
     );
 
-    let ironclad = mode == ScanMode::Ironclad;
+    let ironclad = mode == ScanMode::Ironclad && h2_names.is_empty();
+    let names = if h2_names.is_empty() {
+        vec![None]
+    } else {
+        h2_names.iter().cloned().map(Some).collect()
+    };
 
-    let stream = futures::stream::iter(
-        candidates
-            .into_iter()
-            .map(|(ip, port)| verify_one(probe, ip, port, timeout, ironclad)),
-    )
+    let mut routes = Vec::new();
+    for (ip, port) in candidates {
+        let failed = rejected_routes.get(&SocketAddr::new(ip, port));
+        routes.extend(names.iter()
+            .filter(|sni| !sni.as_ref().is_some_and(|sni| failed.is_some_and(|names| names.contains(sni))))
+            .cloned()
+            .map(|sni| (ip, port, sni)));
+    }
+    let stream = futures::stream::iter(routes.into_iter().map(|(ip, port, sni)| async move {
+        verify_one(probe, ip, port, timeout, ironclad, sni.as_deref()).await.map(|result| (result, sni))
+    }))
     .buffer_unordered(st.concurrency);
     tokio::pin!(stream);
 
     let deadline = Instant::now() + st.overall_deadline;
-    let mut best: Option<ProbeResult> = None;
+    let mut best: Option<(ProbeResult, Option<String>)> = None;
     let mut found = 0usize;
     let mut quiet_until: Option<Instant> = None;
 
@@ -563,7 +625,7 @@ pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<Pr
                 match item {
                     None => break,
                     Some(None) => {
-                        if best.is_none() && identity_rejections() >= 2 {
+                        if best.is_none() && identity_rejections() >= 2 && h2_names.len() <= 1 {
                             crate::ffi::record_log(
                                 "Certificate refused during the scan. Stopping this sweep to request a new certificate.",
                             );
@@ -571,14 +633,14 @@ pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<Pr
                         }
                         continue;
                     }
-                    Some(Some(pr)) => {
+                    Some(Some((pr, sni))) => {
                         log::info!("[+] candidate ok {}:{} rtt={:?}", pr.ip, pr.port, pr.rtt);
                         if st.early_exit_first {
-                            return Ok(pr);
+                            return Ok((pr, sni));
                         }
                         best = Some(match best {
-                            Some(cur) if cur.rtt <= pr.rtt => cur,
-                            _ => pr,
+                            Some(cur) if cur.0.rtt <= pr.rtt => cur,
+                            _ => (pr, sni),
                         });
                         found += 1;
                         if quiet_until.is_none() && !st.quiet_after_first.is_zero() {
@@ -615,9 +677,9 @@ pub async fn hunt_best_gateway(probe: &MasqueProbe, mode: ScanMode) -> Result<Pr
     }
 
     match best {
-        Some(pr) => {
+        Some((pr, sni)) => {
             log::info!("[+] best gateway {}:{} rtt={:?}", pr.ip, pr.port, pr.rtt);
-            Ok(pr)
+            Ok((pr, sni))
         }
         None => Err(AetherError::NoCleanEndpoint),
     }
@@ -634,6 +696,7 @@ pub async fn verify_cached_gateways(
             gateway.port(),
             Duration::from_secs(6),
             false,
+            None,
         )
     }))
     .buffer_unordered(3);
@@ -653,6 +716,7 @@ async fn verify_one(
     port: u16,
     timeout: Duration,
     ironclad: bool,
+    h2_name: Option<&str>,
 ) -> Option<ProbeResult> {
     if ironclad {
         let params = crate::tunnelping::MasquePingParams {
@@ -691,7 +755,7 @@ async fn verify_one(
     if crate::masque_h2::enabled() {
         let cfg = crate::masque_h2::H2TunnelConfig {
             peer: SocketAddr::new(ip, port),
-            sni: crate::consts::L4_CONNECT_SNI.to_string(),
+            sni: h2_name.unwrap_or(crate::consts::L4_CONNECT_SNI).to_owned(),
             authority: probe.authority.clone(),
             path: probe.path.clone(),
             cert_pem: probe.cert_pem.to_vec(),
@@ -707,7 +771,9 @@ async fn verify_one(
                 Some(ProbeResult { ip, port, rtt })
             }
             Err(e) => {
-                note_probe_failure(&e.to_string());
+                if h2_name.is_none() || h2_name == Some(crate::app::POW_H2_SERVICE_SNI) {
+                    note_probe_failure(&e.to_string());
+                }
                 crate::ffi::record_log(format!("Rejected {ip}:{port}: {e}"));
                 log::trace!("h2 probe {ip}:{port} -> {e}");
                 None
@@ -774,6 +840,37 @@ pub fn direct_range_peers() -> Vec<SocketAddr> {
         .into_iter()
         .map(|(ip, port)| SocketAddr::new(ip, port))
         .collect()
+}
+
+// Source: Aether v2.4.0 (AGPL-3.0), MASQUE_GATEWAYS_V4, in its original order.
+// https://github.com/CluvexStudio/Aether/blob/v2.4.0/aether/src/prober.rs
+const AETHER_CONSUMER_H2_V4: &str = include_str!("aether_consumer_h2_v2_4_0.txt");
+const AETHER_CONSUMER_H2_V6: &str = "2606:4700:103::/48";
+
+fn consumer_h2_candidates(
+    family: IpScan,
+    ipv6_samples: usize,
+    assigned: Option<SocketAddr>,
+) -> Vec<(IpAddr, u16)> {
+    let mut addresses = Vec::new();
+    if let Some(peer) = assigned {
+        if (peer.is_ipv4() && family.want_v4()) || (peer.is_ipv6() && family.want_v6()) {
+            addresses.push(peer.ip());
+        }
+    }
+    if family.want_v4() {
+        addresses.extend(AETHER_CONSUMER_H2_V4.lines().filter_map(|line| line.parse::<IpAddr>().ok()));
+    }
+    if family.want_v6() {
+        addresses.push(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x0103, 0, 0, 0, 0, 1)));
+        addresses.extend(
+            sample_cidr_v6(AETHER_CONSUMER_H2_V6, ipv6_samples.max(1), MASQUE_CIDRS_V4)
+                .into_iter()
+                .map(IpAddr::V6),
+        );
+    }
+    let mut seen = HashSet::new();
+    addresses.into_iter().filter(|ip| seen.insert(*ip)).map(|ip| (ip, 443)).collect()
 }
 
 fn build_candidates(st: &Strategy, ports: &[u16], ip: IpScan) -> Vec<(IpAddr, u16)> {
@@ -998,6 +1095,36 @@ fn sample_cidr_v6(cidr: &str, n: usize, v4_cidrs: &[&str]) -> Vec<Ipv6Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consumer_h2_uses_the_upstream_ipv4_pool_in_order() {
+        let peers = consumer_h2_candidates(IpScan::V4, 8, None);
+        let ips: HashSet<_> = peers.iter().map(|(ip, _)| *ip).collect();
+        assert_eq!(peers.len(), 297);
+        assert_eq!(ips.len(), 297);
+        assert_eq!(peers[0], ("162.159.198.183".parse().unwrap(), 443));
+        assert_eq!(peers[1], ("162.159.198.206".parse().unwrap(), 443));
+        assert_eq!(peers[2], ("162.159.198.226".parse().unwrap(), 443));
+        assert_eq!(peers.iter().filter(|(ip, _)| ip.to_string().starts_with("162.159.198.")).count(), 75);
+        assert_eq!(peers.iter().filter(|(ip, _)| ip.to_string().starts_with("162.159.199.")).count(), 222);
+        assert!(peers.iter().all(|(_, port)| *port == 443));
+    }
+
+    #[test]
+    fn consumer_h2_prioritizes_the_assigned_gateway_and_deduplicates_it() {
+        let assigned: SocketAddr = "162.159.198.226:443".parse().unwrap();
+        let peers = consumer_h2_candidates(IpScan::V4, 8, Some(assigned));
+        assert_eq!(peers[0], (assigned.ip(), assigned.port()));
+        assert_eq!(peers[1], ("162.159.198.183".parse().unwrap(), 443));
+        assert_eq!(peers.len(), 297);
+    }
+
+    #[test]
+    fn consumer_h2_ipv6_stays_inside_the_upstream_personal_warp_range() {
+        let peers = consumer_h2_candidates(IpScan::V6, 8, Some("192.0.2.1:443".parse().unwrap()));
+        assert_eq!(peers[0], ("2606:4700:103::1".parse().unwrap(), 443));
+        assert!(peers.iter().all(|(ip, port)| ip.to_string().starts_with("2606:4700:103:") && *port == 443));
+    }
 
     #[test]
     fn the_documented_zero_trust_masque_ingress_range_is_scanned() {

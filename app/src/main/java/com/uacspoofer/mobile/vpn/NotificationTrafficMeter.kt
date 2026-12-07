@@ -75,7 +75,7 @@ class NotificationTrafficMeter {
     }
 
     companion object {
-        /** One line, download group then upload group. Units stay short so the row cannot wrap. */
+        /** Compact one-line representation with download and upload rates. */
         fun liveLine(t: NotificationTraffic): String = "${downText(t, true)}   ${upText(t, true)}"
 
         /** Totals only, for the paused state. */
@@ -101,7 +101,7 @@ class NotificationTrafficMeter {
             return "$arrow $total | ${compact(bytesPerSecond.toDouble(), SPEED_UNITS)}"
         }
 
-        /** Keep the numeric part compact for the two notification columns. */
+        /** Keep the numeric part compact without dropping the unit. */
         private fun compact(value: Double, units: Array<String>): String {
             var amount = value.coerceAtLeast(0.0)
             var unit = 0

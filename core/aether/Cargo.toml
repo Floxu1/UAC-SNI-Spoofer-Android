@@ -9,6 +9,7 @@ autobins = false
 [features]
 default = ["pow"]
 pow = []
+pow-diagnostics = ["pow"]
 direct-support = []
 
 [lib]

@@ -60,16 +60,25 @@ internal object PowGhostHandover {
         return null
     }
 
-    suspend fun atomicFlip(
-        shadowSocksPort: Int,
-        verifyMs: Long = 900L,
+    suspend fun verifiedHandback(
+        primaryPort: Int,
+        isCurrent: () -> Boolean,
+        probe: suspend (Int) -> Long,
+        beforeRetry: suspend () -> Unit = { delay(750L) },
+        switch: (Int, Long) -> Unit,
     ): Boolean {
-        // Atomically redirect TUN relay to shadow; verify with a quick probe.
-        PowSocksConnectOnly.setUpstreamPort(shadowSocksPort)
-        // Don't drop relays on flip — let existing streams drain.
-        delay(verifyMs)
-        val probe = PowPathProbe.measureMs(shadowSocksPort)
-        return probe > 0L
+        if (primaryPort <= 0) return false
+        repeat(2) { attempt ->
+            if (!isCurrent()) return false
+            val sample = probe(primaryPort)
+            if (!isCurrent()) return false
+            if (sample > 0L) {
+                switch(primaryPort, sample)
+                return true
+            }
+            if (attempt == 0) beforeRetry()
+        }
+        return false
     }
 
     fun shadowChainJson(

@@ -77,9 +77,9 @@ x86_64      494154A10429A43494D14AC1A78F44870206121D6E8AFBEE6ED94CF3CF68999A
 
 ## Psiphon tunnel-core
 
-- Purpose: inner circumvention hop for UAC PoW (`psiphontunnel-2.0.39.aar`)
+- Purpose: inner circumvention hop for UAC PoW (`psiphontunnel-2.0.44.aar`)
 - License: GNU GPL v3
-- Bundled AAR: `app/libs/psiphontunnel-2.0.39.aar`
+- Bundled AAR: `app/libs/psiphontunnel-2.0.44.aar`
 - Upstream: https://github.com/Psiphon-Labs/psiphon-tunnel-core
 
 
@@ -95,6 +95,10 @@ The manual ClientHello fragmentation presets are adapted from [patterniha/Server
 - Bundled license: `app/src/main/assets/byedpi-LICENSE.txt`
 - Build script: `scripts/vendor-byedpi.ps1`
 - Upstream: https://github.com/hufrea/byedpi
+
+## OpenVPN for Android
+
+The optional UAC Direct VPN Gate exit uses the unmodified OpenVPN 2 executable and library from [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69). The [corresponding source and build configuration](https://github.com/schwabe/ics-openvpn/tree/v0.7.69) include OpenVPN and its linked dependencies. The release archive digest is pinned in `core/direct/prepare-vpngate.py`. Upstream license texts accompany the app in `assets/licenses/openvpn-android.html`.
 
 ### Direct preset license compatibility
 

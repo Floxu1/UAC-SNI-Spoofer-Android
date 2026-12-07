@@ -32,7 +32,8 @@ From the repository root:
 Use the same commands with `armeabi-v7a` and `x86_64` for the other supported
 Android ABIs. Gradle packages the Rust library with the JNI bridge.
 
-The core is licensed under [AGPL-3.0-only](LICENSE). See the
+The core is licensed under [AGPL-3.0-only](LICENSE), with the scoped additional
+terms in [NOTICE.md](NOTICE.md). The standard license text is unchanged. See the
 [third-party notices](../../THIRD_PARTY_NOTICES.md) for the source attribution.
 
 ## License compatibility

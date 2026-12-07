@@ -47,6 +47,10 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material3.LinearProgressIndicator
+import com.uacspoofer.mobile.engine.pow.CatalogStep
+import com.uacspoofer.mobile.engine.pow.PowServerCatalog
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -113,7 +117,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class PowMenuChoice(val id: String, val title: String, val hint: String = "")
+internal data class PowMenuChoice(val id: String, val title: String, val hint: String = "", val icon: ImageVector? = null)
 
 /** One radius everywhere on this screen; pills are capsules. */
 internal val PowShape = RoundedCornerShape(12.dp)
@@ -563,6 +567,25 @@ private fun PowAdvancedCard(
             )
         }
         PowExpandBody(visible = expanded) {
+            PowPickerRow(
+                icon = Icons.Outlined.Route,
+                label = homeText("Psiphon connection strategy", "روش اتصال سایفون"),
+                sheetTitle = homeText("Psiphon connection strategy", "روش اتصال سایفون"),
+                subtitle = homeText("Choose how the inner tunnel connects. Applies next connection.", "روش برقراری تونل داخلی سایفون را انتخاب کنید. از اتصال بعدی اعمال می‌شود."),
+                choices = listOf(
+                    PowMenuChoice("auto", homeText("Auto", "خودکار"), homeText("Use network history and switch between F and A.", "انتخاب بین F و A بر اساس سابقهٔ شبکه"), Icons.Outlined.Radar),
+                    PowMenuChoice("A", homeText("Method A", "روش A"), homeText("Fronted Meek through a CDN.", "اتصال با Fronted Meek از طریق CDN"), Icons.Outlined.Public),
+                    PowMenuChoice("F", homeText("Method F", "روش F"), homeText("Standard Psiphon protocols.", "پروتکل‌های استاندارد سایفون"), Icons.Outlined.Route),
+                    PowMenuChoice("U", homeLtr("Unfronted Meek"), homeText("Meek directly to a Psiphon server.", "اتصال Meek به سرور سایفون بدون Fronting"), Icons.Outlined.Hub),
+                    PowMenuChoice("S", homeLtr("Shadowsocks"), homeText("Use only Shadowsocks-OSSH.", "فقط اتصال بر پایهٔ Shadowsocks"), Icons.Outlined.Shield),
+                ),
+                selectedId = settings.psiphonStrategy,
+                accent = accent,
+                onSelect = { store.save(settings.copy(psiphonStrategy = it)) },
+            )
+            PowRowDivider()
+            PowCatalogRow(accent)
+            PowRowDivider()
             PowSwitchRow(
                 icon = Icons.Outlined.Bolt,
                 title = homeText("Speed test when connecting", "تست سرعت هنگام اتصال"),
@@ -1129,7 +1152,7 @@ private fun PowMtuChoiceSheet(
                         horizontalArrangement = Arrangement.spacedBy(PowGap),
                     ) {
                         Icon(
-                            if (chosen) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                            if (chosen) Icons.Outlined.CheckCircle else choice.icon ?: Icons.Outlined.RadioButtonUnchecked,
                             contentDescription = null,
                             tint = if (chosen) accent else UacColors.TextSecondary.copy(alpha = 0.7f),
                             modifier = Modifier.size(20.dp),
@@ -1346,7 +1369,7 @@ internal fun PowChoiceSheet(
                         horizontalArrangement = Arrangement.spacedBy(PowGap),
                     ) {
                         Icon(
-                            if (chosen) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                            if (chosen) Icons.Outlined.CheckCircle else choice.icon ?: Icons.Outlined.RadioButtonUnchecked,
                             contentDescription = null,
                             tint = if (chosen) accent else UacColors.TextSecondary.copy(alpha = 0.7f),
                             modifier = Modifier.size(20.dp),
@@ -1384,7 +1407,7 @@ internal fun PowChoiceSheet(
 
 /** Collapsible row shared by the key and learned-path cards: icon, title, subtitle, badge, chevron. */
 @Composable
-private fun PowExpandRow(
+internal fun PowExpandRow(
     icon: ImageVector,
     tint: Color,
     title: String,
@@ -1858,7 +1881,7 @@ private fun PowLearnedPathsCard(
 }
 
 @Composable
-private fun PowMemoryLine(title: String, value: String) {
+internal fun PowMemoryLine(title: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1881,5 +1904,89 @@ private fun PowMemoryLine(title: String, value: String) {
             modifier = Modifier.weight(1f),
             textAlign = TextAlign.End,
         )
+    }
+}
+
+@Composable
+private fun PowCatalogRow(accent: Color) {
+    val context = LocalContext.current
+    val state by PowServerCatalog.state.collectAsStateWithLifecycle()
+    LaunchedEffect(context) { PowServerCatalog.loadReceipt(context) }
+    var details by remember { mutableStateOf(false) }
+    val locale = if (LocalHomePersian.current) java.util.Locale("fa", "IR") else java.util.Locale.ENGLISH
+    val numbers = remember(locale) { java.text.NumberFormat.getIntegerInstance(locale) }
+    val stats = state.stats
+    val step = state.step
+    val subtitle = when {
+        step == CatalogStep.DOWNLOAD -> state.percent?.let {
+            homeText("Downloading · $it%", "در حال دریافت · ${numbers.format(it)}٪")
+        } ?: homeText("Downloading…", "در حال دریافت…")
+        step == CatalogStep.VERIFY -> homeText("Checking the list…", "در حال بررسی فهرست…")
+        step == CatalogStep.SAVE -> homeText("Saving…", "در حال ذخیره…")
+        state.error == CatalogStep.DOWNLOAD -> homeText("Download failed. Tap refresh to retry.", "دریافت نشد. دوباره نوسازی کنید.")
+        state.error == CatalogStep.VERIFY -> homeText("Check failed. Previous list kept.", "فهرست تأیید نشد. فهرست قبلی حفظ شد.")
+        state.error == CatalogStep.SAVE -> homeText("Couldn’t save. Previous list kept.", "ذخیره نشد. فهرست قبلی حفظ شد.")
+        stats != null && stats.added == 0 -> homeText("${stats.valid} servers in your list", "${numbers.format(stats.valid)} سرور در فهرست شما")
+        stats != null -> homeText("${stats.valid} servers · ${stats.added} new", "${numbers.format(stats.valid)} سرور · ${numbers.format(stats.added)} تازه")
+        else -> homeText("Bundled list", "فهرست اولیهٔ برنامه")
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = PowPad)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).clip(PowTileShape)
+                    .clickable(enabled = stats != null && step == null, role = Role.Button,
+                        onClickLabel = homeText("Toggle details", "نمایش یا بستن جزئیات")) { details = !details }
+                    .heightIn(min = 56.dp).padding(top = 5.dp, bottom = 5.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PowGap),
+            ) {
+                PowIconTile(Icons.Outlined.Hub, accent)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(homeText("Psiphon servers", "سرورهای سایفون"), color = UacColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(subtitle, color = UacColors.TextSecondary, fontSize = 12.sp)
+                }
+                if (stats != null && step == null) Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    null, Modifier.size(16.dp), tint = UacColors.TextSecondary)
+            }
+            val actionTint = if (step == null) accent else UacColors.TextSecondary
+            Box(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .clickable(enabled = step == null, role = Role.Button,
+                        onClickLabel = homeText("Update server list", "به‌روزرسانی فهرست سرورها")) {
+                        PowServerCatalog.refresh(context)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.background(actionTint.copy(alpha = 0.12f), CircleShape)
+                        .border(1.dp, actionTint.copy(alpha = 0.26f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(15.dp), tint = actionTint)
+                    Text(homeText("Refresh", "نوسازی"), color = actionTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (step != null) {
+            val percent = state.percent
+            val track = accent.copy(alpha = 0.15f)
+            if (percent == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = track)
+            else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth(), color = accent, trackColor = track)
+        }
+        AnimatedVisibility(details && stats != null && step == null) {
+            stats?.let {
+                val date = remember(it.time, locale) {
+                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale).format(java.util.Date(it.time))
+                }
+                Text(homeText("Last updated $date\nReceived: ${it.received} · Duplicates: ${it.duplicates}",
+                    "آخرین به‌روزرسانی: $date\nدریافت‌شده: ${numbers.format(it.received)} · تکراری: ${numbers.format(it.duplicates)}"),
+                    Modifier.fillMaxWidth().padding(start = 32.dp + PowGap, bottom = 8.dp)
+                        .background(accent.copy(alpha = 0.055f), PowTileShape)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = UacColors.TextSecondary, fontSize = 12.sp, lineHeight = 19.sp)
+            }
+        }
     }
 }

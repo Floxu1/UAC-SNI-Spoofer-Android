@@ -7,6 +7,14 @@ import org.junit.Test
 
 class DrawerDestinationVisibilityTest {
     @Test
+    fun scannerIsAvailableInTheThreeSupportedMenus() {
+        assertTrue(DrawerDestination.SNI_SCANNER.visibleFor(EngineMode.UAC_POW))
+        assertTrue(DrawerDestination.SNI_SCANNER.visibleFor(EngineMode.UAC_DIRECT))
+        assertTrue(DrawerDestination.SNI_SCANNER.visibleFor(EngineMode.TOR_WEBTUNNEL))
+        assertFalse(DrawerDestination.SNI_SCANNER.visibleFor(EngineMode.XRAY_CF))
+    }
+
+    @Test
     fun xrayKeepsMakerAndSpeedTest() {
         assertTrue(DrawerDestination.SNI_MAKER.visibleFor(EngineMode.XRAY_CF))
         assertTrue(DrawerDestination.ROUTE_SPEED_TEST.visibleFor(EngineMode.XRAY_CF))

@@ -6,7 +6,20 @@
 
 package com.uacspoofer.mobile.engine.direct
 
+import com.uacspoofer.mobile.engine.DEFAULT_MASQUE_SNI
+import com.uacspoofer.mobile.engine.normalizeSniHostname
 import com.uacspoofer.mobile.engine.pow.PowRegions
+
+enum class DirectExitProvider(val id: String) {
+    AUTOMATIC("automatic"), VPN_GATE("vpngate"), PSIPHON("psiphon"), RISEUP("riseup");
+
+    val usesOpenVpn get() = this == VPN_GATE || this == RISEUP
+
+    companion object {
+        fun stored(id: String?, legacyCountry: String = "") = entries.firstOrNull { it.id == id }
+            ?: if (id == null && legacyCountry.isNotBlank()) PSIPHON else AUTOMATIC
+    }
+}
 
 enum class DirectScanMode(val id: String, internal val startupTimeoutMs: Long) {
     TURBO("turbo", 75_000),
@@ -25,7 +38,13 @@ data class DirectEngineSettings(
     val wireGuardOverDirect: Boolean = true,
     val scanMode: DirectScanMode = DirectScanMode.BALANCED,
     val autoSelectDns: Boolean = true,
+    val strictDns: Boolean = false,
+    val learnRoutes: Boolean = true,
+    val exitProvider: DirectExitProvider = DirectExitProvider.AUTOMATIC,
     val exitCountryCode: String = "",
+    val riseupCountry: String = "",
+    val gateCountry: String = "",
+    val gateCacheHours: Int = 6,
     val fragmentEnabled: Boolean = false,
     val variant: String = VARIANT_A,
     val helloLengths: String = HELLO_LENGTHS_A,
@@ -45,8 +64,24 @@ data class DirectEngineSettings(
     val iranDirect: Boolean = true,
     val unfilteredDns: String = DEFAULT_UNFILTERED_DNS,
     val domesticDns: String = DEFAULT_DOMESTIC_DNS,
+    val openRung: Boolean = false,
+    val openRungCountry: String = "",
+    val masqueH2Sni: String = DEFAULT_MASQUE_SNI,
 ) {
+    val requestedCountry: String get() = if (openRung) openRungCountry else when (exitProvider) {
+        DirectExitProvider.AUTOMATIC -> ""
+        DirectExitProvider.PSIPHON -> exitCountryCode
+        DirectExitProvider.RISEUP -> riseupCountry
+        DirectExitProvider.VPN_GATE -> gateCountry
+    }
+
     fun validated(): DirectEngineSettings = copy(
+        masqueH2Sni = normalizeSniHostname(masqueH2Sni) ?: DEFAULT_MASQUE_SNI,
+        wireGuardOverDirect = wireGuardOverDirect || exitProvider != DirectExitProvider.AUTOMATIC,
+        riseupCountry = PowRegions.normalize(riseupCountry),
+        openRungCountry = PowRegions.normalize(openRungCountry),
+        gateCountry = PowRegions.normalize(gateCountry),
+        gateCacheHours = gateCacheHours.takeIf { it in listOf(1, 6, 24) } ?: 6,
         exitCountryCode = PowRegions.normalize(exitCountryCode),
         variant = if (variant == VARIANT_B) VARIANT_B else VARIANT_A,
         helloLengths = cleanList(helloLengths, HELLO_LENGTHS_A)

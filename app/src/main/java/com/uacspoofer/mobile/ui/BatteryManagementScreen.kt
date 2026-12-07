@@ -130,7 +130,7 @@ internal fun BatteryManagementScreen(engineMode: EngineMode, onMenuClick: () -> 
                         if (engineMode.isDirect) {
                             PowSwitchRow(
                                 icon = Icons.Outlined.NetworkCheck,
-                                title = homeText("Lighter Direct checks", "بررسی سبک اتصال دایرکت"),
+                                title = homeText("Balanced background checks", "پایش متعادل در پس‌زمینه"),
                                 subtitle = homeText(
                                     "Runs fewer checks while the screen is off.",
                                     "با صفحهٔ خاموش، دایرکت کمتر بررسی می‌شود.",

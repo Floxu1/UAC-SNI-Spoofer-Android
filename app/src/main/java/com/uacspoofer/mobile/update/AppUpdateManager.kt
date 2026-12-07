@@ -1,11 +1,16 @@
 package com.uacspoofer.mobile.update
 
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import com.uacspoofer.mobile.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -35,7 +40,7 @@ internal sealed interface UpdateUiState {
     data object UpToDate : UpdateUiState
     data class Available(val release: AppRelease) : UpdateUiState
     data class Downloading(val release: AppRelease, val progress: Int?) : UpdateUiState
-    data class Ready(val release: AppRelease, val message: String) : UpdateUiState
+    data class Ready(val release: AppRelease, val apkUri: Uri, val message: String) : UpdateUiState
     data class Error(val message: String, val release: AppRelease? = null) : UpdateUiState
 }
 
@@ -70,10 +75,10 @@ internal class AppUpdateManager(context: Context) {
         }
     }
 
-    suspend fun downloadAndInstall(
+    suspend fun downloadUpdate(
         release: AppRelease,
         onProgress: (Int?) -> Unit,
-    ) {
+    ): Uri = withContext(Dispatchers.IO) {
         require(Uri.parse(release.apkUrl).scheme.equals("https", ignoreCase = true)) {
             "The release APK does not use HTTPS"
         }
@@ -88,16 +93,46 @@ internal class AppUpdateManager(context: Context) {
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, fileName)
+            // Since Android 10 the system registers completed public Downloads in MediaStore.
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
 
         val downloadId = downloadManager.enqueue(request)
-        withContext(Dispatchers.Main.immediate) { onProgress(0) }
+        try {
+            awaitDownload(downloadManager, downloadId, onProgress)
+        } catch (cancelled: CancellationException) {
+            // DownloadManager can finish and show its notification if the app leaves the screen.
+            throw cancelled
+        } catch (error: Exception) {
+            runCatching { downloadManager.remove(downloadId) }
+            throw error
+        }
+    }
 
-        var lastProgress: Int? = -1
+    fun openInstaller(apkUri: Uri) {
+        require(apkUri.scheme == ContentResolver.SCHEME_CONTENT)
+        appContext.startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, APK_MIME_TYPE)
+            clipData = ClipData.newRawUri("APK", apkUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    private suspend fun awaitDownload(
+        downloadManager: DownloadManager,
+        downloadId: Long,
+        onProgress: (Int?) -> Unit,
+    ): Uri {
+        var lastProgress: Int? = 0
+        withContext(Dispatchers.Main.immediate) { onProgress(lastProgress) }
         while (true) {
             val snapshot = queryDownload(downloadManager, downloadId)
             when (snapshot.status) {
-                DownloadManager.STATUS_SUCCESSFUL -> return
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    if (snapshot.mediaStoreUri != null) return snapshot.mediaStoreUri
+                    return downloadManager.getUriForDownloadedFile(downloadId)
+                        ?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
+                        ?: error("Downloaded APK URI is unavailable")
+                }
                 DownloadManager.STATUS_FAILED -> error("Download failed (code ${snapshot.reason})")
                 DownloadManager.STATUS_PENDING,
                 DownloadManager.STATUS_PAUSED,
@@ -159,7 +194,12 @@ internal class AppUpdateManager(context: Context) {
         )
     }
 
-    private data class DownloadSnapshot(val status: Int, val reason: Int, val progress: Int?)
+    private data class DownloadSnapshot(
+        val status: Int,
+        val reason: Int,
+        val progress: Int?,
+        val mediaStoreUri: Uri?,
+    )
 
     private fun queryDownload(downloadManager: DownloadManager, downloadId: Long): DownloadSnapshot {
         downloadManager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
@@ -169,7 +209,16 @@ internal class AppUpdateManager(context: Context) {
             val received = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
             val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
             val progress = if (total > 0L) ((received * 100L) / total).toInt().coerceIn(0, 100) else null
-            return DownloadSnapshot(status, reason, progress)
+            val mediaStoreUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                status == DownloadManager.STATUS_SUCCESSFUL
+            ) {
+                val column = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIAPROVIDER_URI)
+                val uri = if (column >= 0) cursor.getString(column)?.let(Uri::parse) else null
+                uri?.takeIf {
+                    it.scheme == ContentResolver.SCHEME_CONTENT && it.authority == MediaStore.AUTHORITY
+                }
+            } else null
+            return DownloadSnapshot(status, reason, progress, mediaStoreUri)
         }
     }
 

@@ -1058,6 +1058,9 @@ internal fun ConnectionStatus(state: ConnectionState, accent: Color) {
             } else {
                 homeText("Device VPN is routing through UAC PoW", "VPN دستگاه از UAC PoW می‌گذره")
             }
+            engineMode.isDirect && directStatus.openRung -> if (advanced.connectionMode == CONNECTION_MODE_PROXY) {
+                homeText("Local SOCKS through OpenDirect", "پراکسی محلی از طریق OpenDirect")
+            } else homeText("Device VPN through OpenDirect", "اتصال دستگاه از طریق OpenDirect")
             engineMode.isDirect && directStatus.usingWireGuard -> homeText(
                 "Connected · UAC Direct",
                 "اتصال برقرار است · UAC Direct",

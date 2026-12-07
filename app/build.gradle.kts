@@ -26,7 +26,14 @@ val releaseSigningAvailable = signingPropertiesFile.isFile &&
     signingProperties.getProperty("storeFile").orEmpty().isNotBlank()
 
 val gpsMockTest = providers.gradleProperty("uacGpsMockTest").orNull == "true"
-if (gpsMockTest) {
+val openRungTest = providers.gradleProperty("uacOpenRungTest").orNull == "true"
+val powDiagnosticLibs = providers.gradleProperty("uacPowDiagnosticLibs").orNull?.let { rootProject.file(it) }
+if (powDiagnosticLibs != null) {
+    check(!openRungTest && !gpsMockTest && powDiagnosticLibs.resolve("arm64-v8a/libaether.so").isFile)
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("pow-masque-diagnostic/app"))
+} else if (openRungTest) {
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("openrung-test/app"))
+} else if (gpsMockTest) {
     layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("gps-mock-test/app"))
 }
 
@@ -40,13 +47,17 @@ android {
         applicationId = "com.uacspoofer.mobile"
         minSdk = 24
         targetSdk = 35
-        versionCode = 592
-        versionName = "2.1.4"
+        versionCode = 598
+        versionName = "2.1.5"
 
+        buildConfigField("boolean", "OPENRUNG_TEST", openRungTest.toString())
         buildConfigField("boolean", "TV_MODE", "false")
         buildConfigField("boolean", "GPS_MOCK_TEST", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (powDiagnosticLibs != null) {
+            externalNativeBuild.cmake.arguments += "-DUAC_JNI_LIBS=${powDiagnosticLibs.invariantSeparatorsPath}"
+        }
     }
 
     signingConfigs {
@@ -108,6 +119,17 @@ android {
     }
 
     sourceSets.getByName("debug").java.srcDir("src/renderBenchmark/java")
+    if (powDiagnosticLibs != null) {
+        buildTypes.configureEach {
+            ndk.abiFilters.clear()
+            ndk.abiFilters += "arm64-v8a"
+        }
+        sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(powDiagnosticLibs))
+        sourceSets.getByName("release") {
+            java.srcDir("src/powDiagnostic/java")
+            manifest.srcFile("src/powDiagnostic/AndroidManifest.xml")
+        }
+    }
     if (gpsMockTest) {
         sourceSets.getByName("debug").manifest.srcFile("src/gpsMockTest/AndroidManifest.xml")
     }
@@ -139,10 +161,10 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = powDiagnosticLibs == null
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-            isUniversalApk = true
+            isUniversalApk = powDiagnosticLibs == null
         }
     }
 
@@ -296,11 +318,11 @@ val generatedPowAars = layout.buildDirectory.dir("generated/pow-aars")
 
 val isolatePsiphonAar = tasks.register<Exec>("isolatePsiphonAar") {
     val out = generatedPowAars.map { it.file("psiphontunnel-isolated.aar") }
-    inputs.file(file("libs/psiphontunnel-2.0.39.aar"))
+    inputs.file(file("libs/psiphontunnel-2.0.44.aar"))
     inputs.file(rootProject.file("scripts/isolate_psiphon_aar.py"))
     outputs.file(out)
     commandLine("python", rootProject.file("scripts/isolate_psiphon_aar.py").absolutePath)
-    environment("POW_PSIPHON_SRC", file("libs/psiphontunnel-2.0.39.aar").absolutePath)
+    environment("POW_PSIPHON_SRC", file("libs/psiphontunnel-2.0.44.aar").absolutePath)
     environment("POW_PSIPHON_DST", out.get().asFile.absolutePath)
 }
 

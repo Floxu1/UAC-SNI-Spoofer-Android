@@ -21,9 +21,24 @@ class DirectDomainWhitelist private constructor(context: Context) {
     @Synchronized
     fun add(raw: String): Boolean {
         val host = normalize(raw) ?: return false
-        val next = (mutable.value + host).distinct().sorted()
-        if (next == mutable.value) return false
-        persist(next)
+        return addHosts(listOf(host)) > 0
+    }
+
+    /** Merge validated hosts against the current list in a single update. */
+    @Synchronized
+    internal fun addHosts(hosts: List<String>): Int {
+        val current = mutable.value
+        val next = (current + hosts).distinct().sorted()
+        val added = next.size - current.size
+        if (added > 0) persist(next)
+        return added
+    }
+
+    @Synchronized
+    internal fun renameHost(oldHost: String, newHost: String): Boolean {
+        val current = mutable.value
+        if (oldHost !in current || newHost in current) return false
+        persist((current - oldHost + newHost).sorted())
         return true
     }
 
@@ -34,8 +49,15 @@ class DirectDomainWhitelist private constructor(context: Context) {
 
     @Synchronized
     fun remove(host: String) {
-        val key = normalize(host) ?: host.trim().lowercase()
-        persist(mutable.value.filterNot { it == key })
+        val key = if (host in mutable.value) host else normalize(host) ?: return
+        removeHosts(setOf(key))
+    }
+
+    @Synchronized
+    internal fun removeHosts(hosts: Set<String>): List<String> {
+        val (removed, kept) = mutable.value.partition(hosts::contains)
+        if (removed.isNotEmpty()) persist(kept)
+        return removed
     }
 
     private fun read(): List<String> {

@@ -82,6 +82,76 @@ pub(crate) async fn http_probe(stack: &netstack::StackHandle) -> Result<()> {
     }
 }
 
+#[cfg(feature = "pow-diagnostics")]
+pub(crate) async fn diagnostic_https_probe(stack: &netstack::StackHandle) -> Result<()> {
+    use boring::ssl::{SslConnector, SslMethod, SslVersion};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let host = "speed.cloudflare.com";
+    let path = "/__down?bytes=1";
+    static CONNECTOR: std::sync::OnceLock<std::result::Result<SslConnector, String>> = std::sync::OnceLock::new();
+    let connector = CONNECTOR.get_or_init(|| {
+        let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|error| error.to_string())?;
+        builder.set_min_proto_version(Some(SslVersion::TLS1_2)).map_err(|error| error.to_string())?;
+        crate::tls::install_web_pki(&mut builder).map_err(|error| error.to_string())?;
+        Ok(builder.build())
+    }).as_ref().map_err(|error| AetherError::Tls(error.clone()))?;
+    let config = connector.configure().map_err(|error| AetherError::Tls(error.to_string()))?;
+    let ip = socks::dns_resolve(stack, host).await?;
+    let (sender, mut packets) = stack.open_tcp(SocketAddr::new(ip, 443)).await?.into_split();
+
+    // Both halves of this stream stay on the candidate's userspace IP stack.
+    let (socket, bridge) = tokio::io::duplex(16 * 1024);
+    let (mut bridge_read, mut bridge_write) = tokio::io::split(bridge);
+    let upload = async {
+        let mut buffer = [0u8; 4096];
+        loop {
+            let count = bridge_read.read(&mut buffer).await?;
+            if count == 0 { return Ok::<_, AetherError>(()); }
+            sender.send(buffer[..count].to_vec()).await?;
+        }
+    };
+    let download = async {
+        while let Some(packet) = packets.recv().await {
+            bridge_write.write_all(&packet).await?;
+        }
+        bridge_write.shutdown().await?;
+        Ok::<_, AetherError>(())
+    };
+    let exchange = async {
+        let mut tls = tokio_boring::connect(config, host, socket).await
+            .map_err(|error| AetherError::Tls(format!("HTTPS probe {host}: {error}")))?;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        tls.write_all(request.as_bytes()).await?;
+        tls.flush().await?;
+        let mut tls = BufReader::new(tls).take(16 * 1024);
+        let mut line = String::new();
+        tls.read_line(&mut line).await?;
+        if !line.ends_with("\r\n") || http_status_code(line.trim_end()) != Some(200) {
+            return Err(AetherError::Masque("HTTPS probe returned an unexpected status".into()));
+        }
+        loop {
+            line.clear();
+            if tls.read_line(&mut line).await? == 0 {
+                return Err(AetherError::Masque("HTTPS probe headers ended early".into()));
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        tls.read_u8().await?;
+        Ok(())
+    };
+    let bridge = async { tokio::try_join!(upload, download).map(|_| ()) };
+    let result = tokio::select! {
+        biased;
+        result = exchange => result,
+        result = bridge => result.and(Err(AetherError::Masque("HTTPS probe stream closed".into()))),
+    };
+    sender.close().await;
+    result
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct H3PayloadScore {
     pub replies: usize,

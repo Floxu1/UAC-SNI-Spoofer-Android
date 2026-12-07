@@ -30,6 +30,19 @@ if (-not (Test-Path (Join-Path $src ".git"))) {
     if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
 }
 
+$lwip = Join-Path $src "third-part\lwip"
+
+# Backport eGavr's lwIP teardown (heiher/lwip #8 and #9) and the HEV call
+# (heiher/hev-socks5-tunnel #336), including failed tunnel initialization.
+if (-not (Select-String -Path (Join-Path $lwip "src\core\init.c") -SimpleMatch "lwip_fini(void)" -Quiet)) {
+    & git -C $lwip apply (Join-Path $PSScriptRoot "patches\lwip-session-cleanup.patch")
+    if ($LASTEXITCODE -ne 0) { throw "lwIP cleanup backport failed" }
+}
+if (-not (Select-String -Path (Join-Path $src "src\hev-main.c") -SimpleMatch "lwip_fini ();" -Quiet)) {
+    & git -C $src apply (Join-Path $PSScriptRoot "patches\hev-lwip-cleanup.patch")
+    if ($LASTEXITCODE -ne 0) { throw "HEV cleanup backport failed" }
+}
+
 function Resolve-GitlinkFiles([string]$dir) {
     Get-ChildItem -Recurse -File $dir | ForEach-Object {
         if ($_.Length -gt 240) { return }
@@ -60,7 +73,7 @@ $appMk = Join-Path $src "Application.mk"
 
 Write-Host "ndk-build hev-socks5-tunnel"
 Push-Location $work
-& $ndkBuild
+& $ndkBuild -j4
 $buildCode = $LASTEXITCODE
 Pop-Location
 if ($buildCode -ne 0) { throw "ndk-build failed" }

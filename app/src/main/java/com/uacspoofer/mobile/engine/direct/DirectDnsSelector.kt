@@ -13,36 +13,26 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.net.URL
 import java.nio.ByteBuffer
-import javax.net.ssl.HttpsURLConnection
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 
 internal data class DirectDnsSelection(val resolver: AdaptiveDnsResolver, val latencyMs: Long)
 
 internal class DirectDnsSelector(private val dnsProbe: SocksDnsProbe) {
-    suspend fun select(proxy: Proxy): DirectDnsSelection? = coroutineScope {
-        resolvers.map { resolver ->
-            async {
-                var total = 0L
-                for (host in probeHosts) {
-                    val elapsed = runInterruptible(Dispatchers.IO) { probe(resolver, proxy, host) }
-                        ?: return@async null
-                    total += elapsed
-                }
-                DirectDnsSelection(resolver, total / probeHosts.size)
+    suspend fun select(proxy: Proxy, preferred: String? = null, excluded: String? = null): DirectDnsSelection? {
+        val candidates = resolvers.filter { it.id != excluded }.sortedByDescending { it.id == preferred }
+        return firstVerified(candidates, 250, { it != null }) { resolver ->
+            var total = 0L
+            for (host in probeHosts) {
+                total += probe(resolver, proxy, host) ?: return@firstVerified null
             }
-        }.awaitAll().filterNotNull().minByOrNull { it.latencyMs }
+            DirectDnsSelection(resolver, total / probeHosts.size)
+        }
     }
 
-    private fun probe(resolver: AdaptiveDnsResolver, proxy: Proxy, host: String): Long? = runCatching {
+    private suspend fun probe(resolver: AdaptiveDnsResolver, proxy: Proxy, host: String): Long? = try {
         // A zero ID follows RFC 8484's recommendation for cache-friendly queries.
         val query = dnsProbe.buildDnsQuery(0, host)
-        val conn = URL(resolver.url).openConnection(proxy) as HttpsURLConnection
-        val started = System.nanoTime()
-        try {
+        withDirectHttps(URL(resolver.url), proxy) { conn ->
+            val started = System.nanoTime()
             conn.connectTimeout = 2_500
             conn.readTimeout = 2_500
             conn.instanceFollowRedirects = false
@@ -55,7 +45,7 @@ internal class DirectDnsSelector(private val dnsProbe: SocksDnsProbe) {
             conn.outputStream.use { it.write(query) }
             if (conn.responseCode != 200 ||
                 !conn.contentType.orEmpty().substringBefore(';').trim().equals("application/dns-message", true)
-            ) return null
+            ) return@withDirectHttps null
             val response = conn.inputStream.use { input ->
                 val bytes = ByteArray(4_097)
                 var count = 0
@@ -66,12 +56,12 @@ internal class DirectDnsSelector(private val dnsProbe: SocksDnsProbe) {
                 }
                 bytes.copyOf(count)
             }
-            if (!answersWithPublicIpv4(query, response)) return null
+            if (!answersWithPublicIpv4(query, response)) return@withDirectHttps null
             ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-        } finally {
-            conn.disconnect()
         }
-    }.getOrNull()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) { null }
 
     companion object {
         private val probeHosts = listOf("www.google.com", "m.youtube.com")

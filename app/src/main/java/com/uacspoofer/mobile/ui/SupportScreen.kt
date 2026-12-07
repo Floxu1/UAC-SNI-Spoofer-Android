@@ -311,6 +311,7 @@ private fun VersionAndUpdateCard(
 internal fun AppUpdateDialog(
     state: UpdateUiState,
     onUpdate: (AppRelease) -> Unit,
+    onInstall: (UpdateUiState.Ready) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val release = when (state) {
@@ -329,8 +330,8 @@ internal fun AppUpdateDialog(
     }
     val description = when (state) {
         is UpdateUiState.Downloading -> homeText(
-            "Keep the app open for a moment. The Android installer will appear automatically.",
-            "چند لحظه برنامه رو باز نگه دار. نصب‌کننده ${supportLtr("Android")} خودکار نمایش داده می‌شه.",
+            "The APK will be saved in Downloads.",
+            "فایل نصب در پوشهٔ دانلودها ذخیره می‌شود.",
         )
         is UpdateUiState.Ready -> localizedUpdateMessage(state.message)
         is UpdateUiState.Error -> localizedUpdateMessage(state.message)
@@ -420,21 +421,24 @@ internal fun AppUpdateDialog(
                         Text("${state.progress ?: 0}%", color = Color(0xFFD7CAFF), fontSize = 10.5.sp)
                     } else {
                         Spacer(Modifier.height(18.dp))
-                        if (state !is UpdateUiState.Ready) {
-                            Button(
-                                onClick = { onUpdate(release) },
-                                modifier = Modifier.fillMaxWidth().height(47.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7652D5), contentColor = Color.White),
-                            ) {
-                                Icon(Icons.Outlined.Download, null, modifier = Modifier.size(19.dp))
-                                Spacer(Modifier.size(8.dp))
-                                Text(
-                                    if (state is UpdateUiState.Error) homeText("Try again", "دوباره امتحان کن")
-                                    else homeText("Download & install", "دانلود و نصب"),
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                        Button(
+                            onClick = {
+                                if (state is UpdateUiState.Ready) onInstall(state) else onUpdate(release)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(47.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7652D5), contentColor = Color.White),
+                        ) {
+                            Icon(Icons.Outlined.Download, null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                when (state) {
+                                    is UpdateUiState.Ready -> homeText("Install", "نصب")
+                                    is UpdateUiState.Error -> homeText("Try again", "دوباره امتحان کن")
+                                    else -> homeText("Download & install", "دانلود و نصب")
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         TextButton(onClick = onDismiss) {
                             Text(
@@ -459,6 +463,12 @@ private fun localizedUpdateMessage(message: String): String {
         message == "Allow installs from this app; the installer will open when you return." ->
             "اجازه نصب از این برنامه رو فعال کن؛ وقتی برگردی نصب‌کننده باز می‌شه."
         message == "Android installer is unavailable" -> "نصب‌کننده ${supportLtr("Android")} در دسترس نیست"
+        message == "The APK was saved to Downloads. Tap Install to continue." ->
+            "فایل نصب در پوشهٔ دانلودها ذخیره شد. برای ادامه «نصب» را بزنید."
+        message == "The installer could not open this APK. Open it from Downloads." ->
+            "نصب‌کننده فایل را باز نکرد. فایل نصب را از پوشهٔ دانلودها باز کنید."
+        message == "Allow storage access to save the APK in Downloads." ->
+            "برای ذخیرهٔ فایل نصب در پوشهٔ دانلودها، اجازهٔ دسترسی به حافظه را بدهید."
         message == "Could not check GitHub Releases" -> "بررسی نسخه‌های جدید ${supportLtr("GitHub")} انجام نشد"
         message == "The update could not be downloaded" -> "به‌روزرسانی دانلود نشد"
         message.startsWith("GitHub Releases returned HTTP ") ->

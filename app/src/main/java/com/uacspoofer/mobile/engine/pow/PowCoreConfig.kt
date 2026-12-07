@@ -95,6 +95,9 @@ object PowCoreConfig {
             settings.linkRecipe == RECIPE_MASQUE_H3_EXPERIMENTAL -> NATIVE_H3_EXPERIMENTAL
             else -> plan.masqueTransport
         })
+        if (protocol == "masque" && plan.masqueTransport == "h2") {
+            put("pow_h2_sni", settings.validated().masqueH2Sni)
+        }
         put("obfuscation_profile", obfuscationFor(settings, protocol, plan))
         put("retry_obfuscation_profiles", true)
         put("tls_curve_preset", "chrome")

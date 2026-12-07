@@ -52,21 +52,10 @@ fn spki_sha256(cert: &boring::x509::X509Ref) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Authenticate the public H2 hostname before using its key with the H2 engine.
-/// The pin is scoped to this run and is never learned from an unverified peer.
-pub(crate) async fn authenticate_h2_carrier(
-    peer: std::net::SocketAddr,
-    host: &str,
-    cert: &[u8],
-    key: &[u8],
-) -> Result<[u8; 32]> {
-    use boring::ssl::SslConnector;
-    use tokio::net::TcpSocket;
+pub type CarrierVerifier = std::sync::OnceLock<std::result::Result<boring::ssl::SslConnector, String>>;
 
+pub(crate) fn install_web_pki(builder: &mut SslContextBuilder) -> Result<()> {
     let tls_error = |error: boring::error::ErrorStack| AetherError::Tls(error.to_string());
-    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(tls_error)?;
-    builder.set_min_proto_version(Some(SslVersion::TLS1_2)).map_err(tls_error)?;
-    builder.set_alpn_protos(b"\x02h2").map_err(tls_error)?;
     builder.set_verify(SslVerifyMode::PEER);
     #[cfg(target_os = "android")]
     {
@@ -84,12 +73,38 @@ pub(crate) async fn authenticate_h2_carrier(
     }
     #[cfg(not(target_os = "android"))]
     builder.set_default_verify_paths().map_err(tls_error)?;
+    Ok(())
+}
+
+fn build_carrier_connector(cert: &[u8], key: &[u8]) -> Result<boring::ssl::SslConnector> {
+    use boring::ssl::SslConnector;
+    let tls_error = |error: boring::error::ErrorStack| AetherError::Tls(error.to_string());
+    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(tls_error)?;
+    builder.set_min_proto_version(Some(SslVersion::TLS1_2)).map_err(tls_error)?;
+    builder.set_alpn_protos(b"\x02h2").map_err(tls_error)?;
+    install_web_pki(&mut builder)?;
 
     let cert = X509::from_pem(cert).map_err(tls_error)?;
     let key = PKey::private_key_from_pem(key).map_err(tls_error)?;
     builder.set_certificate(&cert).map_err(tls_error)?;
     builder.set_private_key(&key).map_err(tls_error)?;
-    let config = builder.build().configure().map_err(tls_error)?;
+    Ok(builder.build())
+}
+
+/// Authenticate the public H2 hostname before using its key with the H2 engine.
+/// The pin is scoped to this run and is never learned from an unverified peer.
+pub(crate) async fn authenticate_h2_carrier(
+    peer: std::net::SocketAddr,
+    host: &str,
+    cert: &[u8],
+    key: &[u8],
+    verifier: &CarrierVerifier,
+) -> Result<[u8; 32]> {
+    use tokio::net::TcpSocket;
+
+    let connector = verifier.get_or_init(|| build_carrier_connector(cert, key).map_err(|e| e.to_string()))
+        .as_ref().map_err(|e| AetherError::Tls(e.clone()))?;
+    let config = connector.configure().map_err(|e| AetherError::Tls(e.to_string()))?;
     let verify = async {
         let socket = if peer.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
         crate::platform::protect_socket(&socket)?;
