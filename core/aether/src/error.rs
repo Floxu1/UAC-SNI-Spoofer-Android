@@ -20,6 +20,9 @@ pub enum AetherError {
     #[error("masque: {0}")]
     Masque(String),
 
+    #[error("masque: h2 connect-ip status {0}")]
+    H2ConnectRejected(u16),
+
     #[error("prober: no clean endpoint found")]
     NoCleanEndpoint,
 
@@ -46,6 +49,9 @@ pub enum AetherError {
 
     #[error("cancelled")]
     Cancelled,
+
+    #[error("direct_route/{code}: {detail}")]
+    DirectRoute { code: &'static str, detail: String },
 
     #[error("other: {0}")]
     Other(String),

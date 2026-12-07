@@ -1,5 +1,8 @@
 package com.uacspoofer.mobile.engine.pow
 
+import com.uacspoofer.mobile.engine.DEFAULT_MASQUE_SNI
+import com.uacspoofer.mobile.engine.normalizeSniHostname
+
 data class PowEngineSettings(
     val exitCountryCode: String = "",
     val outerTransport: String = PowCoreConfig.OUTER_AUTO,
@@ -22,6 +25,7 @@ data class PowEngineSettings(
     val h2SocketTuning: Boolean = true,
     val h2SpeedPick: Boolean = true,
     /** Optional real-download comparison, only before MASQUE H2 + Psiphon connects. */
+    val psiphonStrategy: String = "auto",
     val startupSpeedTest: Boolean = false,
     val h2Obfuscation: String = H2_OBFS_UNCHANGED,
     val tunMtu: Int = TUN_MTU_DEFAULT,
@@ -32,6 +36,7 @@ data class PowEngineSettings(
     val h2Fingerprint: String = H2_FP_DEFAULT,
     /** MASQUE IP family: "auto" = the recipe decides (old behaviour), else v4 / v6 / both. */
     val masqueIpVersion: String = MASQUE_IP_AUTO,
+    val masqueH2Sni: String = MASQUE_SNI_CHATGPT,
 ) {
     fun validated(): PowEngineSettings = validatedRaw().let { it.copy(chainPsiphon = it.exitMode != EXIT_WARP) }
 
@@ -43,6 +48,7 @@ data class PowEngineSettings(
         val recipe = linkRecipe.trim().lowercase()
         val fetch = keyFetch.trim().lowercase()
         return copy(
+            psiphonStrategy = psiphonStrategy.takeIf { it in setOf("A", "F", "U", "S") } ?: "auto",
             exitCountryCode = country,
             outerTransport = if (transport == PowCoreConfig.OUTER_AUTO || transport in PowCoreConfig.OUTER_LADDER) {
                 transport
@@ -60,6 +66,7 @@ data class PowEngineSettings(
             h2FragmentMode = h2FragmentMode.trim().lowercase().let { if (it in H2_FRAG_CHOICES) it else H2_FRAG_AUTO },
             h2Fingerprint = h2Fingerprint.trim().lowercase().let { if (it in H2_FP_CHOICES) it else H2_FP_DEFAULT },
             masqueIpVersion = masqueIpVersion.trim().lowercase().let { if (it in MASQUE_IP_CHOICES) it else MASQUE_IP_AUTO },
+            masqueH2Sni = normalizeMasqueH2Sni(masqueH2Sni) ?: MASQUE_SNI_CHATGPT,
             // Always on — toggles removed from UI; ignore any old off prefs.
             ghostHandover = true,
             h2LargeWindows = true,
@@ -89,5 +96,13 @@ data class PowEngineSettings(
         val H2_FP_CHOICES = listOf(H2_FP_DEFAULT, "chrome", "firefox", "safari", "android", "random")
         const val MASQUE_IP_AUTO = "auto"
         val MASQUE_IP_CHOICES = listOf(MASQUE_IP_AUTO, "v4", "v6", "both")
+        const val MASQUE_SNI_AUTO = "auto"
+        const val MASQUE_SNI_CHATGPT = DEFAULT_MASQUE_SNI
+        const val MASQUE_SNI_WARP = "consumer-masque.cloudflareclient.com"
+
+        fun normalizeMasqueH2Sni(raw: String): String? {
+            if (raw.trim().removeSuffix(".").equals(MASQUE_SNI_AUTO, ignoreCase = true)) return MASQUE_SNI_AUTO
+            return normalizeSniHostname(raw)
+        }
     }
 }

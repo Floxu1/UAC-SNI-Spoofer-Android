@@ -21,16 +21,14 @@ internal object PowQualityPolicy {
     const val INNER_RETUNE_TIMEOUT_MS = 20_000L
     const val GHOST_HANDOVER_TIMEOUT_MS = 38_000L
     const val PROBE_TIMEOUT_MS = 1_800
-    const val BASELINE_SAMPLES = 3
     const val DNS_WARM_TIMEOUT_MS = 1_200
 
     // --- Battery-friendly passive quality watch (optimized mode) ---
-    // Samples ride on real user traffic; an active probe is only fired when the
-    // relay has been quiet for a while, so a screen-on session still catches a
-    // degraded path without polling the radio every few seconds.
+    // Samples from independent traffic windows drive passive checks.
     const val PASSIVE_INTERVAL_MS = 15_000L
     const val PASSIVE_INTERVAL_IDLE_MS = 60_000L
-    const val IDLE_PROBE_AFTER_MS = 45_000L
+    const val PASSIVE_SAMPLE_MAX_AGE_MS = 30_000L
+    const val RECENT_ACTIVITY_MS = 45_000L
     const val PASSIVE_MAX_RETUNES = 3
     // Four bad checks in a row (about a minute of screen-on use) before the
     // path is judged; one slow page load or a brief stall is not enough.
@@ -51,6 +49,14 @@ internal object PowQualityPolicy {
     fun isBusy(bytesPerSec: Long, activeStreams: Int): Boolean =
         bytesPerSec >= BUSY_BYTES_PER_SEC ||
             (activeStreams >= BUSY_ACTIVE_STREAMS && bytesPerSec >= BUSY_ACTIVE_STREAMS_MIN_BYTES)
+
+    fun allowsOptionalWork(
+        screenOn: Boolean,
+        powerSave: Boolean,
+        recentlyActive: Boolean,
+        bytesPerSec: Long,
+        activeStreams: Int,
+    ): Boolean = screenOn && !powerSave && recentlyActive && !isBusy(bytesPerSec, activeStreams)
 
     /** Nearest-rank percentile of the positive samples; 0 when there are none. */
     fun percentile(samples: List<Long>, pct: Int): Long {

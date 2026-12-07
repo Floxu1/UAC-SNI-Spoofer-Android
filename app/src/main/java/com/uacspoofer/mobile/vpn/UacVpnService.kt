@@ -15,6 +15,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -26,16 +27,15 @@ import android.net.VpnService
 import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
-import android.view.View
-import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.uacspoofer.mobile.R
-import com.uacspoofer.mobile.ui.CountryFlagResources
 import com.uacspoofer.mobile.core.ConnectionState
 import com.uacspoofer.mobile.core.ConnectionStateStore
 import com.uacspoofer.mobile.engine.EngineMode
 import com.uacspoofer.mobile.engine.EngineModeStore
+import com.uacspoofer.mobile.engine.direct.DirectHealth
+import com.uacspoofer.mobile.engine.direct.DirectCheck
 import com.uacspoofer.mobile.engine.direct.DirectConnectionCoordinator
 import com.uacspoofer.mobile.engine.direct.DirectEngineStore
 import com.uacspoofer.mobile.engine.direct.DirectPhase
@@ -82,7 +82,11 @@ import com.uacspoofer.mobile.settings.TunBackendStore
 import com.uacspoofer.mobile.settings.NetworkGuardStore
 import com.uacspoofer.mobile.settings.CONNECTION_MODE_PROXY
 import com.uacspoofer.mobile.settings.CONNECTION_MODE_TUNNEL
+import com.uacspoofer.mobile.ui.DrawerLanguage
+import com.uacspoofer.mobile.ui.CountryFlagResources
+import com.uacspoofer.mobile.ui.LanguageStore
 import com.uacspoofer.mobile.ui.MainActivity
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -95,9 +99,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,7 +109,7 @@ import kotlin.coroutines.coroutineContext
 
 class UacVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lifecycleMutex = Mutex()
+    private val lifecycleMutex = routeLifecycle.mutex
     private val generation = AtomicLong(0L)
     private val runtimeHealthSuccesses = AtomicLong(0L)
     private val batterySettings by lazy { BatterySettingsStore.get(this) }
@@ -123,6 +126,8 @@ class UacVpnService : VpnService() {
     @Volatile private var notificationTrafficLive = false
     private val notificationTrafficLock = Any()
     private val notificationTrafficMeter = NotificationTrafficMeter()
+    private val persianNotificationResources by lazy { notificationResourcesFor(Locale.forLanguageTag("fa")) }
+    private val englishNotificationResources by lazy { notificationResourcesFor(Locale.ENGLISH) }
     @Volatile private var latencyJob: Job? = null
     @Volatile private var adaptiveLearningJob: Job? = null
     @Volatile private var networkWatchJob: Job? = null
@@ -142,11 +147,9 @@ class UacVpnService : VpnService() {
     @Volatile private var killSwitchFd: ParcelFileDescriptor? = null
     @Volatile private var autoReconnectAttempts = 0
     @Volatile private var autoReconnectJob: Job? = null
-    @Volatile private var disconnectJob: Job? = null
-    @Volatile private var disconnectInFlight = false
-    @Volatile private var reconnectAfterDisconnect = false
-    @Volatile private var closeTasksAfterDisconnect = false
-    private val finishedStopToken = AtomicLong(-1L)
+    private val disconnectGate = VpnDisconnectGate()
+    @Volatile private var destroyed = false
+    @Volatile private var releasedByDisconnect = false
     private val aiRouteController by lazy { com.uacspoofer.mobile.ai.AiRouteController(this) }
 
     private lateinit var nativeTunEngine: XrayNativeTunEngine
@@ -285,6 +288,7 @@ class UacVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         AppLogRepository.info(LogSource.SERVICE, "Connection service stopping")
         ConnectRescueStore.hide()
         generation.incrementAndGet()
@@ -299,15 +303,23 @@ class UacVpnService : VpnService() {
         routeProbeJob?.cancel()
         runCatching { unregisterReceiver(screenOnReceiver) }
         stopNotificationTraffic(resetCounters = true)
+        val workers = serviceScope.coroutineContext[Job]
+        if (activeEngine.isPow && !releasedByDisconnect) runCatching { powCoordinator.signalStop() }
+        powCoordinator.notificationSink = null
         serviceScope.cancel()
+        routeLifecycle.retire(workers) {
+            if (!releasedByDisconnect) {
+                try {
+                    cleanupRoute()
+                } catch (error: Throwable) {
+                    AppLogRepository.error(LogSource.SERVICE, "Retired VPN service cleanup failed", error)
+                    throw error
+                }
+            }
+        }
         if (ConnectionStateStore.state.value != ConnectionState.ERROR) {
             ConnectionStateStore.markDisconnected()
         }
-        Thread({
-            runBlocking {
-                runCatching { cleanupRoute() }
-            }
-        }, "uac-vpn-teardown").start()
         interruptedRouteProbeId?.let {
             RouteMtuProbeCoordinator.unregisterCancellation(it)
             RouteMtuProbeCoordinator.fail(it, CancellationException("VPN service stopped"))
@@ -329,7 +341,7 @@ class UacVpnService : VpnService() {
             }
             return
         }
-        if (resourcesActive || connectJob?.isActive == true) {
+        if (destroyed || disconnectGate.isStopping() || resourcesActive || connectJob?.isActive == true) {
             RouteMtuProbeCoordinator.fail(id, RouteProbeBusyException("VPN service is already busy"))
             return
         }
@@ -353,10 +365,12 @@ class UacVpnService : VpnService() {
         }
         activeRouteProbeId = id
         activeRouteProbeStartId = startId
+        releasedByDisconnect = false
         val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             var completedResult: RouteNativeMtuProbeResult? = null
             var completionError: Throwable? = null
             try {
+                routeLifecycle.awaitRetirement()
                 completedResult = lifecycleMutex.withLock { performRouteMtuProbe(request) }
             } catch (cancelled: CancellationException) {
                 completionError = cancelled
@@ -527,22 +541,19 @@ class UacVpnService : VpnService() {
         routeProbeJob?.cancel()
     }
 
+    @Synchronized
     private fun requestConnect() {
-        VpnPauseStore.clear()
-        PowSocksConnectOnly.setTrafficPaused(false)
-        DomesticSocksSplit.setTrafficPaused(false)
-        activeRouteProbeId?.let {
-            routeProbeJob?.cancel()
-        }
-        if (disconnectInFlight) {
-            // Connect pressed while a stop is still unwinding: run it as soon as the stop
-            // finishes (normally or via the hard timeout) instead of silently dropping it.
-            reconnectAfterDisconnect = true
-            runCatching { startForegroundNotification(connected = false) }
+        if (destroyed) return
+        if (disconnectGate.queueConnect()) {
             AppLogRepository.info(LogSource.SERVICE, "Connect queued until the current disconnect finishes")
             return
         }
+        VpnPauseStore.clear()
+        activeRouteProbeId?.let {
+            routeProbeJob?.cancel()
+        }
         if (resourcesActive || connectJob?.isActive == true) return
+        releasedByDisconnect = false
         val settings = advancedSettingsStore.snapshot()
         activeConnectionMode = settings.connectionMode
         activeEngine = engineModeStore.snapshot()
@@ -572,9 +583,13 @@ class UacVpnService : VpnService() {
         }
 
         val token = generation.incrementAndGet()
-        val job = serviceScope.launch {
+        val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
+                routeLifecycle.awaitRetirement()
                 lifecycleMutex.withLock {
+                    if (generation.get() != token || destroyed) return@withLock
+                    PowSocksConnectOnly.setTrafficPaused(false)
+                    DomesticSocksSplit.setTrafficPaused(false)
                     when {
                         activeEngine.isTor -> connectTorEngine(token, settings)
                         activeEngine.isPow -> connectPowEngine(token, settings)
@@ -629,6 +644,7 @@ class UacVpnService : VpnService() {
         }
         connectJob = job
         job.invokeOnCompletion { if (connectJob === job) connectJob = null }
+        job.start()
     }
 
     
@@ -766,7 +782,9 @@ class UacVpnService : VpnService() {
         }
     }
 
+    @Synchronized
     private fun requestDisconnect(closeAppTasks: Boolean = false) {
+        if (destroyed) return
         VpnPauseStore.clear()
         PowSocksConnectOnly.setTrafficPaused(false)
         DomesticSocksSplit.setTrafficPaused(false)
@@ -774,9 +792,7 @@ class UacVpnService : VpnService() {
         NetworkGuardStore.markUserStopped()
         autoReconnectJob?.cancel()
         ConnectRescueStore.hide()
-        reconnectAfterDisconnect = false
-        if (closeAppTasks) closeTasksAfterDisconnect = true
-        if (disconnectInFlight && disconnectJob?.isActive == true) {
+        if (disconnectGate.repeatStop(closeAppTasks)) {
             // Idempotent: a second tap (or notification + app) must not start a second teardown.
             AppLogRepository.info(LogSource.SERVICE, "Disconnect already in progress")
             if (activeEngine.isPow) runCatching { powCoordinator.signalStop() }
@@ -787,102 +803,65 @@ class UacVpnService : VpnService() {
         }
         ConnectionStateStore.tryBeginDisconnect()
         val stopToken = generation.incrementAndGet()
-        disconnectInFlight = true
+        disconnectGate.begin(stopToken, closeAppTasks)
         // Tell the PoW engine right away so a blocking native step (key race, certificate
         // renewal, address scan, MASQUE dial) aborts before we start joining jobs.
         if (activeEngine.isPow) runCatching { powCoordinator.signalStop() }
-        val pendingConnect = connectJob
-        val pendingHealth = healthJob
-        val pendingStats = statsJob
-        val pendingLatency = latencyJob
-        val pendingLearning = adaptiveLearningJob
-        val pendingNetworkWatch = networkWatchJob
-        val pendingRouteProbe = routeProbeJob
+        val pendingJobs = listOfNotNull(
+            routeProbeJob, connectJob, healthJob, statsJob, latencyJob, adaptiveLearningJob, networkWatchJob,
+        ).distinct()
+        pendingJobs.forEach { it.cancel() }
         val job = serviceScope.launch {
             try {
-                pendingRouteProbe?.cancelAndJoin()
-                pendingConnect?.cancelAndJoin()
-                pendingHealth?.cancelAndJoin()
-                pendingStats?.cancelAndJoin()
-                pendingLatency?.cancelAndJoin()
-                pendingLearning?.cancelAndJoin()
-                pendingNetworkWatch?.cancelAndJoin()
+                pendingJobs.joinAll()
+                routeLifecycle.awaitRetirement()
                 healthJob = null
                 statsJob = null
                 latencyJob = null
                 adaptiveLearningJob = null
                 networkWatchJob = null
                 lifecycleMutex.withLock {
-                    if (generation.get() == stopToken) {
-                        cleanupRoute()
-                        resourcesActive = false
-                    }
+                    if (generation.get() != stopToken || destroyed) return@launch
+                    cleanupRoute()
+                    resourcesActive = false
+                    releasedByDisconnect = true
                 }
                 AppLogRepository.info(LogSource.SERVICE, "Disconnected; connection resources released")
-            } catch (cancelled: CancellationException) {
+                withContext(Dispatchers.Main.immediate) { finishDisconnect(stopToken) }
+            } catch (_: CancellationException) {
                 AppLogRepository.info(LogSource.SERVICE, "Disconnect teardown interrupted")
             } catch (error: Throwable) {
                 AppLogRepository.error(LogSource.SERVICE, "Disconnect teardown failed", error)
-            } finally {
-                withContext(NonCancellable) { finishDisconnect(stopToken, forced = false) }
+                withContext(Dispatchers.Main.immediate) {
+                    if (!destroyed && generation.get() == stopToken) stopSelf()
+                }
             }
         }
-        disconnectJob = job
         serviceScope.launch {
-            delay(DISCONNECT_HARD_TIMEOUT_MS)
-            if (job.isCompleted || finishedStopToken.get() == stopToken) return@launch
-            AppLogRepository.warning(
-                LogSource.SERVICE,
-                "Disconnect did not finish in ${DISCONNECT_HARD_TIMEOUT_MS / 1000}s; forcing teardown",
-            )
-            forceTeardown(stopToken)
+            delay(DISCONNECT_DRAIN_WARNING_MS)
+            if (!job.isCompleted) warnDisconnectStillDraining(stopToken)
         }
     }
 
-    /**
-     * Hard-timeout path: releases the VPN interface and native engines without waiting on
-     * [lifecycleMutex] or the stuck jobs, then reports DISCONNECTED so the UI never hangs.
-     */
-    private fun forceTeardown(stopToken: Long) {
-        if (generation.get() != stopToken) return
-        if (activeEngine.isPow) runCatching { powCoordinator.forceRelease() }
-        connectJob?.cancel()
-        connectJob = null
-        healthJob?.cancel()
-        statsJob?.cancel()
-        latencyJob?.cancel()
-        networkWatchJob?.cancel()
-        adaptiveLearningJob?.cancel()
-        runCatching { LanShareProxy.stop() }
-        runCatching { TunPacketFilter.stop() }
-        closeKillSwitchTun()
-        NetworkGuardStore.setBlocking(false)
-        finishDisconnect(stopToken, forced = true)
+    @Synchronized
+    private fun warnDisconnectStillDraining(stopToken: Long) {
+        if (destroyed || generation.get() != stopToken || !disconnectGate.isStopping(stopToken)) return
+        AppLogRepository.warning(LogSource.SERVICE, "Disconnect still draining; keeping reconnect queued")
+        if (activeEngine.isPow) runCatching { powCoordinator.signalStop() }
     }
 
-    /** Idempotent per stop request; whichever of the normal or forced path gets here first wins. */
-    private fun finishDisconnect(stopToken: Long, forced: Boolean) {
-        if (finishedStopToken.getAndSet(stopToken) == stopToken) return
-        disconnectInFlight = false
-        if (generation.get() != stopToken) {
-            // A newer connect/reconnect took over; it owns the state now.
-            return
-        }
-        resourcesActive = false
+    @Synchronized
+    private fun finishDisconnect(stopToken: Long) {
+        val completion = disconnectGate.finish(stopToken) ?: return
+        if (destroyed || generation.get() != stopToken) return
         ConnectionStateStore.markDisconnected()
-        if (forced) {
-            AppLogRepository.warning(LogSource.SERVICE, "Disconnected (forced after timeout)")
-        }
-        if (reconnectAfterDisconnect) {
-            reconnectAfterDisconnect = false
-            closeTasksAfterDisconnect = false
+        if (completion.reconnect) {
             AppLogRepository.info(LogSource.SERVICE, "Running the connect that was queued during disconnect")
             requestConnect()
             return
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        if (closeTasksAfterDisconnect) {
-            closeTasksAfterDisconnect = false
+        if (completion.closeTasks) {
             runCatching { finishAppTasks() }
         }
         stopSelf()
@@ -1592,7 +1571,7 @@ class UacVpnService : VpnService() {
     }
 
     private fun requestApplyDirectExit() {
-        if (!activeEngine.isDirect || disconnectInFlight) return
+        if (!activeEngine.isDirect || disconnectGate.isStopping()) return
         val state = ConnectionStateStore.state.value
         if (state != ConnectionState.CONNECTED && state != ConnectionState.CONNECTING) return
         scheduleRuntimeRecovery(
@@ -1672,6 +1651,7 @@ class UacVpnService : VpnService() {
     ): android.os.ParcelFileDescriptor? {
         val routing = AppRoutingPreferences.snapshot(this)
         val torRelay = activeEngine.isTor
+        val openRung = activeEngine.isDirect && directCoordinator.usingOpenRung
         val dns = if (torRelay) TorTunRelayConfig.MAP_DNS else settings.nativeDns
         AppLogRepository.debug(
             LogSource.TUN,
@@ -1684,7 +1664,7 @@ class UacVpnService : VpnService() {
             .setBlocking(false)
             .setMtu(settings.tunMtu)
             .addAddress(settings.tunAddress, 32)
-            .routeAroundPrivateLan(settings.tunRoute)
+            .apply { if (openRung) addRoute("0.0.0.0", 0) else routeAroundPrivateLan(settings.tunRoute) }
             .addDnsServer(dns)
             .apply { if (settings.ipv4Only || torRelay) allowFamily(OsConstants.AF_INET) }
         AppRoutingPreferences.applyTo(builder, this)
@@ -1729,7 +1709,7 @@ class UacVpnService : VpnService() {
         val adopted = adoptEstablishedTun(pfd) ?: return null
         TunPacketFilter.applyFlags(networkGuardStore.snapshot())
         // Reject QUIC at the TUN so browsers can immediately fall back to TCP.
-        val rejectQuic = activeEngine.isDirect && !VpnPauseStore.isPaused() &&
+        val rejectQuic = activeEngine.isDirect && !directCoordinator.usingOpenRung && !VpnPauseStore.isPaused() &&
             DirectEngineStore.get(this).snapshot().blockQuic
         return runCatching { TunPacketFilter.attach(adopted, mtu, rejectQuic) }
             .onFailure { error ->
@@ -2071,8 +2051,7 @@ class UacVpnService : VpnService() {
             val guard = RuntimeHealthGuard(MciConfig.RUNTIME_HEALTH_MAX_FAILURES)
             var nextDelayMs = POST_CONNECT_HEALTH_DELAY_MS
             var previousStats = activeStats()
-            var lastHealthyDirectNetwork: NetworkFingerprint? = null
-            var consecutiveLightDirectChecks = 0
+            val directHealth = DirectHealth()
             while (true) {
                 delay(nextDelayMs)
                 if (token != generation.get() || !resourcesActive) return@launch
@@ -2105,35 +2084,60 @@ class UacVpnService : VpnService() {
                     continue
                 }
                 if (activeEngine.isDirect) {
-                    if (!activeCoreRunning()) {
-                        scheduleRuntimeRecovery(token, "UAC Direct core exited", penalizeCandidate = false)
+                    if (directCoordinator.usingOpenRung && !directCoordinator.maintainOpenRungLease()) {
+                        scheduleRuntimeRecovery(token, "OpenDirect relay lease expired or changed", penalizeCandidate = false)
                         return@launch
                     }
-                    nextDelayMs = MciConfig.HEALTH_CHECK_INTERVAL_MS
-                    if (VpnPauseStore.isPaused()) {
-                        lastHealthyDirectNetwork = null
+                    val background = batterySettings.snapshot().lightDirectChecks && !isScreenInteractive()
+                    directCoordinator.setBackgroundIdle(background)
+                    nextDelayMs = if (background) 15_000L else 10_000L
+                    if (VpnPauseStore.isPaused()) continue
+                    val network = runCatching { fingerprintResolver.capture() }.getOrNull()
+                    val suspended = if (network != null && network.networkHandle >= 0 &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        val cm = getSystemService(ConnectivityManager::class.java)
+                        val link = Network.fromNetworkHandle(network.networkHandle)
+                        cm.getNetworkCapabilities(link)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) == false
+                    } else false
+                    if (network != null && (network.networkHandle < 0 || suspended)) {
+                        directHealth.radioUnavailable()
                         continue
                     }
-                    val network = if (batterySettings.snapshot().lightDirectChecks && !isScreenInteractive()) {
-                        runCatching { fingerprintResolver.capture() }.getOrNull()?.takeIf { it.networkHandle >= 0 }
-                    } else {
-                        null
+                    val key = network?.takeIf { it.networkHandle >= 0 }?.let { "${it.networkHandle}/${it.key}/${it.validated}/${it.captivePortal}" }
+                    val alive = activeCoreRunning()
+                    val check = directHealth.plan(SystemClock.elapsedRealtime(), key, directCoordinator.foreignTraffic(), background)
+                    if (alive && check == DirectCheck.RECEIVING) {
+                        guard.recordHealthy()
+                        continue
                     }
-                    val lightCheck = network != null &&
-                        lastHealthyDirectNetwork?.isSameUnderlyingNetwork(network) == true &&
-                        consecutiveLightDirectChecks < MAX_LIGHT_DIRECT_CHECKS
-                    consecutiveLightDirectChecks = if (lightCheck) consecutiveLightDirectChecks + 1 else 0
-                    val result = directCoordinator.verify(advancedSettingsStore.snapshot(), tryLightCheck = lightCheck)
+                    if (alive && check == DirectCheck.PASSIVE) continue
+                    val settings = advancedSettingsStore.snapshot()
+                    val result = if (alive) directCoordinator.verify(settings, tryLightCheck = check == DirectCheck.LIGHT)
+                        else DirectConnectionCoordinator.ProbeResult(false, "Direct component exited")
                     if (token != generation.get() || !resourcesActive) return@launch
-                    lastHealthyDirectNetwork = network.takeIf { result.ok }
+                    directHealth.checked(SystemClock.elapsedRealtime(), check, result.ok, directCoordinator.foreignTraffic(afterProbe = true))
                     if (result.ok) {
                         guard.recordHealthy()
                         continue
                     }
                     AppLogRepository.warning(LogSource.XRAY, "UAC Direct payload check failed: ${result.detail}")
-                    if (guard.recordFailure(coreRunning = true) == RuntimeHealthAction.RECOVER) {
-                        scheduleRuntimeRecovery(token, result.detail, penalizeCandidate = false)
-                        return@launch
+                    if (guard.recordFailure(coreRunning = alive) == RuntimeHealthAction.RECOVER) {
+                        val repaired = lifecycleMutex.withLock {
+                            if (token != generation.get() || !resourcesActive) return@launch
+                            try { directCoordinator.repair(settings, isProxyMode(), result)?.ok == true }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (e: Exception) {
+                                AppLogRepository.warning(LogSource.XRAY, "Direct layer repair failed", e)
+                                false
+                            }
+                        }
+                        if (repaired) {
+                            guard.recordHealthy()
+                            directHealth.checked(SystemClock.elapsedRealtime(), DirectCheck.FULL, true, directCoordinator.foreignTraffic(afterProbe = true))
+                        } else {
+                            scheduleRuntimeRecovery(token, result.detail, penalizeCandidate = false)
+                            return@launch
+                        }
                     }
                     nextDelayMs = 10_000L
                     continue
@@ -2229,6 +2233,7 @@ class UacVpnService : VpnService() {
         penalizeCandidate: Boolean = true,
         replacePendingConnect: Boolean = false,
     ) {
+        if (destroyed || disconnectGate.isStopping()) return
         val recoveryToken = failedToken + 1L
         if (!generation.compareAndSet(failedToken, recoveryToken)) return
         val pendingConnect = if (replacePendingConnect) connectJob else null
@@ -2314,7 +2319,7 @@ class UacVpnService : VpnService() {
                 .setBlocking(true)
                 .setMtu(1280)
                 .addAddress("10.255.255.1", 32)
-                .routeAroundPrivateLan("0.0.0.0/0")
+                .apply { if (activeEngine.isDirect && directCoordinator.usingOpenRung) addRoute("0.0.0.0", 0) else routeAroundPrivateLan("0.0.0.0/0") }
                 .addDnsServer("192.0.2.1")
                 .allowFamily(OsConstants.AF_INET)
                 .addDisallowedApplication(packageName)
@@ -2460,7 +2465,7 @@ class UacVpnService : VpnService() {
     private fun startForegroundNotification(connected: Boolean) {
         val notification = buildNotification(
             connectionNotificationText(connected),
-            trafficParts(connected),
+            trafficSnapshot(connected),
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -2480,19 +2485,14 @@ class UacVpnService : VpnService() {
             NOTIFICATION_ID,
             buildNotification(
                 connectionNotificationText(connected),
-                trafficParts(connected),
+                trafficSnapshot(connected),
             ),
         )
         if (live) startNotificationTraffic()
     }
 
-    /** Download on the left, upload on the right. Totals only while paused. */
-    private fun trafficParts(connected: Boolean): Pair<String, String>? {
-        if (!connected) return null
-        val traffic = notificationTrafficMeter.last
-        val live = !VpnPauseStore.isPaused()
-        return NotificationTrafficMeter.downText(traffic, live) to NotificationTrafficMeter.upText(traffic, live)
-    }
+    private fun trafficSnapshot(connected: Boolean): NotificationTraffic? =
+        if (connected) notificationTrafficMeter.last else null
 
     /**
      * Refreshes the ongoing notification with traffic totals and speeds about once a
@@ -2524,11 +2524,7 @@ class UacVpnService : VpnService() {
                             android.net.TrafficStats.getUidTxBytes(uid),
                             SystemClock.elapsedRealtime(),
                         )
-                        val notification = buildNotification(
-                            connectionNotificationText(true),
-                            NotificationTrafficMeter.downText(traffic, true) to
-                                NotificationTrafficMeter.upText(traffic, true),
-                        )
+                        val notification = buildNotification(connectionNotificationText(true), traffic)
                         synchronized(notificationTrafficLock) {
                             if (notificationTrafficLive && notificationTrafficToken == token) {
                                 runCatching {
@@ -2583,11 +2579,7 @@ class UacVpnService : VpnService() {
         )
     }
 
-    /**
-     * The app name already shows in the system header, so the status is the title and
-     * [detail] (the traffic line when connected) is the text.
-     */
-    private fun buildNotification(textRes: Int, traffic: Pair<String, String>? = null): Notification {
+    private fun buildNotification(textRes: Int, traffic: NotificationTraffic? = null): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             0,
@@ -2614,46 +2606,20 @@ class UacVpnService : VpnService() {
         )
         val engineStatus = textRes == R.string.vpn_connected_notification ||
             textRes == R.string.proxy_connected_notification
-        val message = if (engineStatus) engineConnectedLabel() else getString(textRes)
-        val country = connectedCountryFor(textRes)
-        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_uac)
-            .setContentTitle(message)
-        if (country != null) {
-            val label = countryLabel(country)
-            val views = RemoteViews(packageName, R.layout.notification_vpn_status)
-            val flag = CountryFlagResources.drawableFor(country.countryCode)
-            if (flag != null) {
-                views.setImageViewResource(R.id.notification_flag, flag)
-                views.setViewVisibility(R.id.notification_flag, View.VISIBLE)
-            } else {
-                views.setViewVisibility(R.id.notification_flag, View.GONE)
-            }
-            views.setTextViewText(R.id.notification_country, label)
-            views.setContentDescription(R.id.notification_flag, label)
-            views.setTextViewText(R.id.notification_status, message)
-            val detail = traffic?.let { (down, up) -> "$down   $up" }
-            if (traffic == null) {
-                views.setViewVisibility(R.id.notification_traffic, View.GONE)
-            } else {
-                views.setViewVisibility(R.id.notification_traffic, View.VISIBLE)
-                views.setTextViewText(R.id.notification_down, traffic.first)
-                views.setTextViewText(R.id.notification_up, traffic.second)
-            }
-            val marked = country.flagEmoji?.let { "$it  $label" } ?: label
-            builder
-                .setContentTitle("$marked  ·  $message")
-                .setContentText(detail ?: message)
-                .setCustomContentView(views)
-                .setCustomBigContentView(views)
-                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-        } else if (traffic != null) {
-            val detail = "${traffic.first}   ${traffic.second}"
-            builder
-                .setContentText(detail)
-                .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(message).bigText(detail))
+        val persian = LanguageStore.get(this).snapshot() == DrawerLanguage.PERSIAN
+        val copy = if (persian) persianNotificationResources else englishNotificationResources
+        val message = if (engineStatus) {
+            copy.getString(R.string.notification_engine_connected, engineShortName())
+        } else {
+            copy.getString(textRes)
         }
-        return builder
+        val country = connectedCountryFor(textRes)?.let { metadata ->
+            val label = GpsSpoofTarget.displayName(metadata.countryCode, persian).ifBlank { metadata.countryName }
+            VpnNotificationCountry(label, CountryFlagResources.drawableFor(metadata.countryCode))
+        }
+        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_uac)
+            .setVpnContent(this, message, country, traffic, showRates = engineStatus)
             .setContentIntent(openApp)
             .setColor(ContextCompat.getColor(this, R.color.notification_accent))
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -2665,17 +2631,17 @@ class UacVpnService : VpnService() {
             .setShowWhen(false)
             .addAction(
                 R.drawable.ic_notification_disconnect,
-                getString(R.string.notification_disconnect),
+                copy.getString(R.string.notification_disconnect),
                 disconnect,
             )
             .addAction(
                 R.drawable.ic_notification_pause,
-                getString(if (VpnPauseStore.isPaused()) R.string.notification_resume else R.string.notification_pause),
+                copy.getString(if (VpnPauseStore.isPaused()) R.string.notification_resume else R.string.notification_pause),
                 pause,
             )
             .addAction(
                 R.drawable.ic_notification_close,
-                getString(R.string.notification_close),
+                copy.getString(R.string.notification_close),
                 close,
             )
             .build()
@@ -2691,8 +2657,8 @@ class UacVpnService : VpnService() {
         }
     }
 
-    private fun engineConnectedLabel(): String =
-        getString(R.string.notification_engine_connected, engineShortName())
+    private fun notificationResourcesFor(locale: Locale) =
+        createConfigurationContext(Configuration(resources.configuration).apply { setLocale(locale) }).resources
 
     /** Country shown beside the connected title. Exit IP wins once the lookup matches this session. */
     private fun connectedCountryFor(textRes: Int): CountryMetadata? {
@@ -2745,11 +2711,6 @@ class UacVpnService : VpnService() {
         )
     }
 
-    private fun countryLabel(country: CountryMetadata): String {
-        val persian = resources.configuration.locales[0].language.equals("fa", ignoreCase = true)
-        return GpsSpoofTarget.displayName(country.countryCode, persian).ifBlank { country.countryName }
-    }
-
     fun protectSocket(fd: Int): Boolean = protectOutbound(fd)
 
     /** Gated VpnService.protect — when socket protect is OFF, returns true without calling protect. */
@@ -2768,7 +2729,8 @@ class UacVpnService : VpnService() {
     }
 
     companion object {
-        private const val DISCONNECT_HARD_TIMEOUT_MS = 5_000L
+        private val routeLifecycle = VpnRouteLifecycle(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        private const val DISCONNECT_DRAIN_WARNING_MS = 5_000L
         const val ACTION_CONNECT = "com.uacspoofer.mobile.CONNECT"
         const val ACTION_DISCONNECT = "com.uacspoofer.mobile.DISCONNECT"
         const val ACTION_PAUSE_TOGGLE = "com.uacspoofer.mobile.PAUSE_TOGGLE"
@@ -2797,7 +2759,6 @@ class UacVpnService : VpnService() {
         private const val STATS_INTERVAL_MS = 5_000L
         private const val NOTIFICATION_TRAFFIC_INTERVAL_MS = 1_000L
         private const val BATTERY_NOTIFICATION_INTERVAL_MS = 3_000L
-        private const val MAX_LIGHT_DIRECT_CHECKS = 3
         private const val STATS_INTERVAL_SCREEN_OFF_MS = 15_000L
         private const val ADAPTIVE_STABILITY_WINDOW_MS = 60_000L
         private const val ADAPTIVE_PROBE_WARMUP_MS = 800L

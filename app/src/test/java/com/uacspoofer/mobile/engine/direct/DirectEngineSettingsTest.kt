@@ -7,14 +7,17 @@
 package com.uacspoofer.mobile.engine.direct
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectEngineSettingsTest {
     @Test
-    fun defaultsUseBalancedSearchAndAutomaticDns() {
+    fun defaultsUseDirectWithBalancedSearchAndAutomaticDns() {
         assertEquals(DirectScanMode.BALANCED, DirectEngineSettings.DEFAULT.scanMode)
         assertTrue(DirectEngineSettings.DEFAULT.autoSelectDns)
+        assertTrue(DirectEngineSettings.DEFAULT.wireGuardOverDirect)
+        assertFalse(DirectEngineSettings.DEFAULT.openRung)
     }
 
     @Test

@@ -13,6 +13,24 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class DirectH2StartupTest {
+
+    @Test fun registrationFailureCanTryTheOtherDirectIdentity() = runBlocking {
+        val port = startDirectH2WithFallback(true, { error("api: connection timeout") }, { 10808 })
+        assertEquals(10808, port)
+    }
+
+    @Test fun typedNetworkErrorsRetryAndLocalPermissionErrorsStop() = runBlocking {
+        for (code in listOf("wireguard_data_timeout", "permission_denied", "cancelled")) {
+            var retries = 0
+            val result = runCatching {
+                startDirectH2WithFallback(true, { error("direct_route/$code: detail") },
+                    { retries++; 10808 })
+            }
+            assertEquals(if (code == "wireguard_data_timeout") 1 else 0, retries)
+            assertEquals(code == "wireguard_data_timeout", result.isSuccess)
+        }
+    }
+
     @Test
     fun connectIpRejectTriesVerifiedProfileEvenWithoutFragmentation() = runBlocking {
         val port = startDirectH2WithFallback(

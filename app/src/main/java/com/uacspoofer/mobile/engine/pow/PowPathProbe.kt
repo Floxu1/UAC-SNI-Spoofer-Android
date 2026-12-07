@@ -27,6 +27,28 @@ internal object PowPathProbe {
         ),
     )
 
+    /** A single request for an explicit method test; never changes routing or connection state. */
+    fun verifyManualHttps(port: Int): String {
+        val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+        return try {
+            val connection = java.net.URL("https://speed.cloudflare.com/__down?bytes=1").openConnection(proxy)
+                as javax.net.ssl.HttpsURLConnection
+            try {
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                val status = connection.responseCode
+                if (status == 200 && connection.inputStream.use { it.read() } >= 0) "HTTP 200, body received"
+                else "failed (HTTP $status or empty body)"
+            } finally {
+                connection.disconnect()
+            }
+        } catch (error: Exception) {
+            "failed (${error.javaClass.simpleName}, cause=${error.cause?.javaClass?.simpleName ?: "unknown"})"
+        }
+    }
+
     private const val EXTRA_READ_BYTES = 4 * 1024
 
     suspend fun measureMs(

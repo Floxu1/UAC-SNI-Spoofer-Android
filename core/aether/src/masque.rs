@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 
+use bytes::{Buf, Bytes, BytesMut};
 use octets::{Octets, OctetsMut};
 use quiche::h3;
 use rand::Rng;
@@ -32,7 +33,7 @@ pub struct RouteAdvertisement {
 pub enum Capsule {
     AddressAssign(Vec<AssignedAddress>),
     AddressRequest,
-    Datagram(Vec<u8>),
+    Datagram(Bytes),
     RouteAdvertisement(Vec<RouteAdvertisement>),
     Unknown { kind: u64, payload: Vec<u8> },
 }
@@ -117,27 +118,18 @@ pub fn encode_datagram_capsule(ip_packet: &[u8]) -> Vec<u8> {
 }
 
 pub fn strip_datagram_context(payload: &[u8]) -> Option<Vec<u8>> {
-    if payload.is_empty() {
-        return None;
-    }
+    strip_datagram_context_ref(payload).map(<[u8]>::to_vec)
+}
 
+pub(crate) fn strip_datagram_context_ref(payload: &[u8]) -> Option<&[u8]> {
     let mut b = Octets::with_slice(payload);
     if let Ok(ctx) = b.get_varint() {
         if ctx == consts::CONNECT_IP_CONTEXT_ID {
-            let rest = b.cap();
-            let consumed = payload.len() - rest;
-            let inner = &payload[consumed..];
-            if looks_like_ip_packet(inner) {
-                return Some(inner.to_vec());
-            }
+            let inner = &payload[b.off()..];
+            if looks_like_ip_packet(inner) { return Some(inner); }
         }
     }
-
-    if looks_like_ip_packet(payload) {
-        return Some(payload.to_vec());
-    }
-
-    None
+    looks_like_ip_packet(payload).then_some(payload)
 }
 
 fn looks_like_ip_packet(data: &[u8]) -> bool {
@@ -148,25 +140,22 @@ fn looks_like_ip_packet(data: &[u8]) -> bool {
 }
 
 pub struct CapsuleParser {
-    buf: Vec<u8>,
+    buf: BytesMut,
+    failed: bool,
 }
 
-/// A capsule that never completes must not be allowed to grow the reassembly
-/// buffer without end. A misbehaving or hostile gateway could otherwise walk us
-/// into an OOM kill by streaming a length prefix it never satisfies.
+// Includes both varints; reject the length before allocating or narrowing on armv7.
 const MAX_CAPSULE_BUF: usize = 256 * 1024;
 
 impl CapsuleParser {
     pub fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self { buf: BytesMut::new(), failed: false }
     }
 
     pub fn push(&mut self, data: &[u8]) {
+        if self.failed { return; }
         if self.buf.len().saturating_add(data.len()) > MAX_CAPSULE_BUF {
-            log::warn!(
-                "capsule reassembly buffer would exceed {MAX_CAPSULE_BUF} bytes; dropping {} buffered byte(s)",
-                self.buf.len()
-            );
+            self.failed = true;
             self.buf.clear();
             return;
         }
@@ -174,37 +163,31 @@ impl CapsuleParser {
     }
 
     pub fn next(&mut self) -> Result<Option<Capsule>> {
-        let mut b = Octets::with_slice(&self.buf);
-
-        let kind = match b.get_varint() {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
-        let len = match b.get_varint() {
-            Ok(v) => v as usize,
-            Err(_) => return Ok(None),
-        };
-        if b.cap() < len {
-            return Ok(None);
+        if self.failed {
+            return Err(AetherError::Capsule("capsule framing limit exceeded".into()));
         }
-
-        let value = b.get_bytes(len).map_err(oct)?.to_vec();
-        let consumed = b.off();
-        self.buf.drain(0..consumed);
-
+        let mut b = Octets::with_slice(&self.buf);
+        let Ok(kind) = b.get_varint() else { return Ok(None); };
+        let Ok(length) = b.get_varint() else { return Ok(None); };
+        let header = b.off();
+        let len = match usize::try_from(length) {
+            Ok(len) if len <= MAX_CAPSULE_BUF - header => len,
+            _ => {
+                self.failed = true;
+                self.buf.clear();
+                return Err(AetherError::Capsule("capsule length exceeds framing limit".into()));
+            }
+        };
+        if b.cap() < len { return Ok(None); }
+        let mut value = self.buf.split_to(header + len).freeze();
+        value.advance(header);
         let capsule = match kind {
             CAPSULE_ADDRESS_ASSIGN => Capsule::AddressAssign(parse_address_assign(&value)?),
             CAPSULE_ADDRESS_REQUEST => Capsule::AddressRequest,
-            CAPSULE_ROUTE_ADVERTISEMENT => {
-                Capsule::RouteAdvertisement(parse_route_advertisement(&value)?)
-            }
+            CAPSULE_ROUTE_ADVERTISEMENT => Capsule::RouteAdvertisement(parse_route_advertisement(&value)?),
             CAPSULE_DATAGRAM => Capsule::Datagram(value),
-            other => Capsule::Unknown {
-                kind: other,
-                payload: value,
-            },
+            other => Capsule::Unknown { kind: other, payload: value.to_vec() },
         };
-
         Ok(Some(capsule))
     }
 }
@@ -404,4 +387,50 @@ mod tests {
             .expect("payload");
         assert_eq!(decoded, packet);
     }
+    #[test]
+    fn capsule_reassembly_handles_every_split_and_preserves_coalesced_order() {
+        let first = encode_datagram_capsule(&ip_packet());
+        let second = encode_capsule(CAPSULE_ADDRESS_REQUEST, &[]);
+        let wire = [first.as_slice(), second.as_slice()].concat();
+        for split in 0..=first.len() {
+            let mut parser = CapsuleParser::new();
+            parser.push(&wire[..split]);
+            if split < first.len() { assert!(parser.next().unwrap().is_none()); }
+            parser.push(&wire[split..]);
+            assert!(matches!(parser.next().unwrap(), Some(Capsule::Datagram(data)) if data.as_ref() == ip_packet()));
+            assert!(matches!(parser.next().unwrap(), Some(Capsule::AddressRequest)));
+            assert!(parser.next().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_62_bit_length_is_rejected_without_truncation_or_waiting_for_payload() {
+        for length in [(1u64 << 32), (1u64 << 62) - 1, MAX_CAPSULE_BUF as u64] {
+            let mut header = [0u8; 16];
+            let mut b = OctetsMut::with_slice(&mut header);
+            b.put_varint(CAPSULE_DATAGRAM).unwrap(); b.put_varint(length).unwrap();
+            let n = b.off(); let mut parser = CapsuleParser::new(); parser.push(&header[..n]);
+            assert!(parser.next().is_err());
+            parser.push(&encode_datagram_capsule(&ip_packet()));
+            assert!(parser.next().is_err(), "a broken stream must not resynchronize on packet bytes");
+        }
+    }
+
+    #[test]
+    fn buffer_overflow_is_a_persistent_error_and_not_silent_data_loss() {
+        let mut parser = CapsuleParser::new();
+        parser.push(&vec![0; MAX_CAPSULE_BUF + 1]);
+        assert!(parser.next().is_err());
+        parser.push(&encode_datagram_capsule(&ip_packet()));
+        assert!(parser.next().is_err());
+    }
+
+    #[test]
+    fn thousands_of_coalesced_capsules_round_trip_without_shifting_the_buffer() {
+        let frame = encode_datagram_capsule(&ip_packet());
+        let mut parser = CapsuleParser::new(); parser.push(&frame.repeat(4000));
+        for _ in 0..4000 { assert!(matches!(parser.next().unwrap(), Some(Capsule::Datagram(_)))); }
+        assert!(parser.next().unwrap().is_none());
+    }
+
 }

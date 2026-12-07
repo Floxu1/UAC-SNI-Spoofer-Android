@@ -84,15 +84,19 @@ data class DirectStatus(
     val detail: String = "",
     val startedAt: Long = 0L,
     val usingWireGuard: Boolean = false,
+    val openRung: Boolean = false,
     val exitCountryCode: String = "",
     val ipScan: DirectIpScan? = null,
     val selectedDnsLabel: String? = null,
     val selectedDnsUrl: String? = null,
     val selectedDnsLatencyMs: Long? = null,
     val lastActivePhase: DirectPhase = DirectPhase.BUILDING,
+    val openDirectStep: OpenDirectStep? = null,
+    val relayAttempt: Int = 0,
+    val relayTotal: Int = 0,
 ) {
     val exitLookupKey: String
-        get() = if (usingWireGuard) exitCountryCode.lowercase().ifBlank { "warp" } else "direct"
+        get() = if (openRung) "openrung/$exitCountryCode" else if (usingWireGuard) exitCountryCode.lowercase().ifBlank { "warp" } else "direct"
 }
 
 object DirectStatusStore {
@@ -105,6 +109,7 @@ object DirectStatusStore {
         detail: String,
         usingWireGuard: Boolean = false,
         exitCountryCode: String = "",
+        openRung: Boolean = false,
     ) {
         mutable.update { previous ->
             previous.copy(
@@ -112,9 +117,26 @@ object DirectStatusStore {
                 progressPercent = percent.coerceIn(0, 100),
                 detail = detail,
                 startedAt = previous.startedAt.takeIf { it != 0L } ?: System.currentTimeMillis(),
+                openRung = openRung || (phase == DirectPhase.FAILED && previous.openRung),
                 usingWireGuard = usingWireGuard,
                 exitCountryCode = exitCountryCode,
                 lastActivePhase = if (phase == DirectPhase.FAILED) previous.lastActivePhase else phase,
+            )
+        }
+    }
+
+    internal fun setOpenDirectStep(step: OpenDirectStep, attempt: Int = 0, total: Int = 0) {
+        mutable.update {
+            it.copy(
+                phase = step.phase,
+                progressPercent = step.percent,
+                detail = step.englishDetail,
+                startedAt = it.startedAt.takeIf { at -> at != 0L } ?: System.currentTimeMillis(),
+                openRung = true,
+                openDirectStep = step,
+                relayAttempt = if (attempt > 0) attempt else it.relayAttempt,
+                relayTotal = if (total > 0) total else it.relayTotal,
+                lastActivePhase = step.phase,
             )
         }
     }

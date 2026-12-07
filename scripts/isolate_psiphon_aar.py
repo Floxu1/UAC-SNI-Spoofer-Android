@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = Path(os.environ.get("POW_PSIPHON_SRC", ROOT / "app" / "libs" / "psiphontunnel-2.0.39.aar"))
+SRC = Path(os.environ.get("POW_PSIPHON_SRC", ROOT / "app" / "libs" / "psiphontunnel-2.0.44.aar"))
 DST = Path(os.environ.get("POW_PSIPHON_DST", ROOT / "app" / "libs" / "psiphontunnel-isolated.aar"))
 
 

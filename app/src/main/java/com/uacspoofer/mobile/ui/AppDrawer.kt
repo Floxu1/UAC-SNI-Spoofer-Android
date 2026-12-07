@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Speed
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uacspoofer.mobile.engine.EngineMode
@@ -98,6 +99,7 @@ import kotlinx.coroutines.delay
 internal enum class DrawerDestination {
     HOME,
     CONFIGS,
+    SNI_SCANNER,
     SNI_MAKER,
     ROUTE_SPEED_TEST,
     LIVE_LOGS,
@@ -131,6 +133,7 @@ internal fun DrawerDestination.visibleFor(mode: EngineMode): Boolean = when (thi
     DrawerDestination.SNI_MAKER,
     DrawerDestination.ROUTE_SPEED_TEST,
     DrawerDestination.ADVANCED_SETTINGS -> mode.isXray
+    DrawerDestination.SNI_SCANNER -> !mode.isXray
     DrawerDestination.POW_SETTINGS -> mode.isPow
     DrawerDestination.TOR_SETTINGS -> mode.isTor
     DrawerDestination.DIRECT_SETTINGS -> mode.isDirect
@@ -139,10 +142,9 @@ internal fun DrawerDestination.visibleFor(mode: EngineMode): Boolean = when (thi
 
 private fun drawerItemsFor(mode: EngineMode): List<DrawerItem> = buildList {
     add(DrawerItem(DrawerDestination.HOME, "Home", Icons.Outlined.Home))
-    if (mode.isTor || mode.isPow) {
+    if (!mode.isXray) {
         add(DrawerItem(DrawerDestination.CONFIGS, "Select country", Icons.Outlined.Public))
-    } else if (mode.isDirect) {
-        // Engine 4 has no configs or countries: it dials sites directly.
+        add(DrawerItem(DrawerDestination.SNI_SCANNER, "SNI Scanner", Icons.Outlined.Search))
     } else {
         add(DrawerItem(DrawerDestination.CONFIGS, "Configs", Icons.Outlined.Description))
         add(DrawerItem(DrawerDestination.SNI_MAKER, "Config Maker", Icons.Outlined.Code))
@@ -480,7 +482,8 @@ private fun DrawerNavItem(
                     item.label,
                     when (item.destination) {
                         DrawerDestination.HOME -> "خانه"
-                        DrawerDestination.CONFIGS -> if (engineMode.isTor || engineMode.isPow) "انتخاب کشور" else "کانفیگ‌ها"
+                        DrawerDestination.CONFIGS -> if (engineMode.isXray) "کانفیگ‌ها" else "انتخاب کشور"
+                        DrawerDestination.SNI_SCANNER -> "SNI Scanner"
                         DrawerDestination.SNI_MAKER -> "ساخت کانفیگ"
                         DrawerDestination.ROUTE_SPEED_TEST -> "تست سرعت مسیر"
                         DrawerDestination.LIVE_LOGS -> "لاگ‌ها"

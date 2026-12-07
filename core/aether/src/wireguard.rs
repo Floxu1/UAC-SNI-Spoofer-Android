@@ -19,6 +19,9 @@ use crate::aethernoize::{self, AetherNoizeConfig};
 use crate::error::{AetherError, Result};
 use rand::Rng;
 
+pub(crate) const DIRECT_CORE: bool = cfg!(all(feature = "direct-support", not(feature = "pow")));
+pub static DIRECT_IDLE: AtomicBool = AtomicBool::new(false);
+
 const TIMER_TICK: Duration = Duration::from_millis(250);
 const MAX_PACKET: usize = 65536;
 const VERIFY_RETRY_DELAYS: [Duration; 2] = [
@@ -103,6 +106,7 @@ pub struct WgTunnel {
 }
 
 pub struct EstablishedSession {
+    pub verified_ipv4_mtu: Option<usize>,
     tunn: Arc<Mutex<Box<Tunn>>>,
     sock: Arc<UdpSocket>,
     peer: SocketAddr,
@@ -327,13 +331,34 @@ impl WgTunnel {
         let stale_timeout = wg_stale_timeout();
         let health_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(WG_HEALTHCHECK_INTERVAL);
+            if DIRECT_CORE {
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            }
+            let mut outstanding = None;
+            let mut last_tick = Instant::now();
             let probe = build_dataplane_probe(local_ipv4);
             let mut out_buf = vec![0u8; MAX_PACKET];
             loop {
                 interval.tick().await;
 
                 let idle = last_valid_rx_h.lock().unwrap().elapsed();
-                if idle >= stale_timeout {
+                // A long suspension is not evidence that the peer failed. Require an unanswered probe.
+                let expired = if DIRECT_CORE {
+                    let now = Instant::now();
+                    if now.duration_since(last_tick) > WG_HEALTHCHECK_INTERVAL * 2 {
+                        outstanding = None;
+                    }
+                    last_tick = now;
+                    let grace = if DIRECT_IDLE.load(Ordering::Relaxed) { 60 } else { 12 };
+                    if idle < Duration::from_secs(grace) {
+                        outstanding = None;
+                        continue;
+                    }
+                    let failed = outstanding.is_some_and(|sent| now.duration_since(sent) >= stale_timeout);
+                    outstanding.get_or_insert(now);
+                    failed
+                } else { idle >= stale_timeout };
+                if expired {
                     log::warn!(
                         "[wg] no valid data from peer {} in {:?}; tunnel considered dead",
                         peer,
@@ -549,7 +574,8 @@ fn build_large_probe(src: Ipv4Addr, total_len: usize) -> Vec<u8> {
     icmp.push(0);
     icmp.extend_from_slice(&[0x00, 0x00]); // checksum placeholder
     icmp.extend_from_slice(&LARGE_PROBE_ID.to_be_bytes());
-    icmp.extend_from_slice(&1u16.to_be_bytes());
+    let sequence = if DIRECT_CORE { total_len as u16 } else { 1 };
+    icmp.extend_from_slice(&sequence.to_be_bytes());
     // Deterministic filler: a fixed pattern keeps the packet incompressible
     // enough to be realistic without making the probe itself random.
     for i in 0..payload_len {
@@ -595,6 +621,26 @@ fn is_large_probe_reply(pkt: &[u8]) -> bool {
     icmp[0] == 0 && u16::from_be_bytes([icmp[4], icmp[5]]) == LARGE_PROBE_ID
 }
 
+// The handshake can release unrelated authenticated packets before the probe completes.
+fn matches_dns_probe(pkt: &[u8], query: &[u8]) -> bool {
+    if pkt.len() < 20 || pkt[0] >> 4 != 4 || pkt[9] != 17 { return false; }
+    let udp = usize::from(pkt[0] & 15) * 4;
+    udp >= 20 && pkt.len() >= udp + 20
+        && pkt[12..16] == query[16..20] && pkt[16..20] == query[12..16]
+        && pkt[udp..udp + 2] == query[22..24] && pkt[udp + 2..udp + 4] == query[20..22]
+        && pkt[udp + 8..udp + 10] == query[28..30] && pkt[udp + 10] & 0x80 != 0
+}
+
+fn matches_size_probe(pkt: &[u8], size: usize, local: Ipv4Addr) -> bool {
+    if !is_large_probe_reply(pkt) || pkt.len() != size || pkt[0] & 15 < 5
+        || usize::from(u16::from_be_bytes([pkt[2], pkt[3]])) != size || pkt[6] & 0x3f != 0 || pkt[7] != 0 {
+        return false;
+    }
+    let offset = usize::from(pkt[0] & 15) * 4;
+    pkt[12..16] == [8, 8, 8, 8] && pkt[16..20] == local.octets()
+        && u16::from_be_bytes([pkt[offset + 6], pkt[offset + 7]]) as usize == size
+}
+
 /// Proves the tunnel can carry traffic, and measures how big a packet it takes.
 ///
 /// Stage 1 (small): a DNS query to 8.8.8.8, [DATAPLANE_REQUIRED_SUCCESSES]
@@ -618,7 +664,7 @@ async fn verify_dataplane(
     local_ipv4: Ipv4Addr,
     start: Instant,
     deadline: Instant,
-) -> Result<Duration> {
+) -> Result<(Duration, Option<usize>)> {
     let small_probe = build_dataplane_probe(local_ipv4);
     let mut out_buf = vec![0u8; MAX_PACKET];
     let mut recv_buf = vec![0u8; MAX_PACKET];
@@ -643,12 +689,15 @@ async fn verify_dataplane(
                 // rather than throwing away a path that demonstrably passes
                 // packets — the app's own verification still has the final say.
                 let floor = *PROBE_LADDER.last().unwrap_or(&576);
+                if DIRECT_CORE {
+                    return Ok((start.elapsed(), None));
+                }
                 INNER_MTU_HINT.store(floor, Ordering::Relaxed);
                 log::warn!(
                     "[wg] small probes passed but no rung of the size ladder round-tripped; \
                      clamping inner MTU to {floor} and keeping the tunnel"
                 );
-                return Ok(start.elapsed());
+                return Ok((start.elapsed(), None));
             }
             log::debug!(
                 "[wg] dataplane verify timed out ({}/{} confirmations)",
@@ -671,6 +720,10 @@ async fn verify_dataplane(
                 last_probe_at = now;
                 resend_at = now + Duration::from_millis(700);
                 continue;
+            }
+            if DIRECT_CORE {
+                // ICMP can be filtered independently of TCP. No size was verified.
+                return Ok((start.elapsed(), None));
             }
             // Ladder exhausted: fall through to the shared deadline arm above,
             // which keeps the tunnel on the floor clamp.
@@ -698,11 +751,15 @@ async fn verify_dataplane(
                             // Only the echo reply counts here. Anything else is
                             // unrelated traffic and must not be mistaken for
                             // proof that a full-size packet crossed.
-                            if !is_large_probe_reply(pkt) {
+                            let valid = if DIRECT_CORE { matches_size_probe(pkt, PROBE_LADDER[index], local_ipv4) }
+                                else { is_large_probe_reply(pkt) };
+                            if !valid {
                                 continue;
                             }
                             let size = PROBE_LADDER[index];
-                            INNER_MTU_HINT.store(size, Ordering::Relaxed);
+                            if !DIRECT_CORE {
+                                INNER_MTU_HINT.store(size, Ordering::Relaxed);
+                            }
                             let elapsed = start.elapsed();
                             if index == 0 {
                                 log::debug!(
@@ -716,9 +773,10 @@ async fn verify_dataplane(
                                     PROBE_LADDER[0]
                                 );
                             }
-                            return Ok(elapsed);
+                            return Ok((elapsed, Some(size)));
                         }
 
+                        if DIRECT_CORE && !matches_dns_probe(pkt, &small_probe) { continue; }
                         successes += 1;
                         log::debug!(
                             "[wg] dataplane round-trip {}/{} confirmed in {:?}",
@@ -873,8 +931,9 @@ pub async fn verify_endpoint_keep_session(
                         let elapsed = start.elapsed();
                         log::trace!("[wg] handshake done in {:?}", elapsed);
                         if data_check {
-                            let dp_elapsed = verify_dataplane(&sock, &mut tunn, &client_id, local_ipv4, start, deadline).await?;
+                            let (dp_elapsed, verified_ipv4_mtu) = verify_dataplane(&sock, &mut tunn, &client_id, local_ipv4, start, deadline).await?;
                             return Ok((dp_elapsed, EstablishedSession {
+                                verified_ipv4_mtu,
                                 tunn: Arc::new(Mutex::new(Box::new(tunn))),
                                 sock: Arc::new(sock),
                                 peer,
@@ -882,6 +941,7 @@ pub async fn verify_endpoint_keep_session(
                             }));
                         }
                         return Ok((elapsed, EstablishedSession {
+                            verified_ipv4_mtu: None,
                             tunn: Arc::new(Mutex::new(Box::new(tunn))),
                             sock: Arc::new(sock),
                             peer,
@@ -896,8 +956,9 @@ pub async fn verify_endpoint_keep_session(
                         let elapsed = start.elapsed();
                         log::trace!("[wg] handshake success in {:?}", elapsed);
                         if data_check {
-                            let dp_elapsed = verify_dataplane(&sock, &mut tunn, &client_id, local_ipv4, start, deadline).await?;
+                            let (dp_elapsed, verified_ipv4_mtu) = verify_dataplane(&sock, &mut tunn, &client_id, local_ipv4, start, deadline).await?;
                             return Ok((dp_elapsed, EstablishedSession {
+                                verified_ipv4_mtu,
                                 tunn: Arc::new(Mutex::new(Box::new(tunn))),
                                 sock: Arc::new(sock),
                                 peer,
@@ -905,6 +966,7 @@ pub async fn verify_endpoint_keep_session(
                             }));
                         }
                         return Ok((elapsed, EstablishedSession {
+                            verified_ipv4_mtu: None,
                             tunn: Arc::new(Mutex::new(Box::new(tunn))),
                             sock: Arc::new(sock),
                             peer,
@@ -1058,6 +1120,36 @@ mod tests {
         let mut reply = build_large_probe("172.16.0.2".parse().unwrap(), 1200);
         reply[20] = 0; // echo request -> echo reply
         assert!(is_large_probe_reply(&reply));
+    }
+
+    #[test]
+    fn a_dns_reply_must_match_the_query_socket_and_transaction() {
+        let query = build_dataplane_probe(Ipv4Addr::new(172, 16, 0, 2));
+        let mut reply = query.clone();
+        reply[12..16].copy_from_slice(&query[16..20]);
+        reply[16..20].copy_from_slice(&query[12..16]);
+        reply[20..22].copy_from_slice(&query[22..24]);
+        reply[22..24].copy_from_slice(&query[20..22]);
+        reply[30] |= 0x80;
+        assert!(matches_dns_probe(&reply, &query));
+        reply[28] ^= 1;
+        assert!(!matches_dns_probe(&reply, &query));
+        assert!(!matches_dns_probe(&reply[..28], &query));
+    }
+
+    #[test]
+    fn verified_mtu_is_bound_to_the_address_length_and_sequence() {
+        let local = Ipv4Addr::new(172, 16, 0, 2);
+        let mut reply = build_large_probe(local, 1000);
+        reply[12..16].copy_from_slice(&[8, 8, 8, 8]);
+        reply[16..20].copy_from_slice(&local.octets());
+        reply[20] = 0;
+        reply[26..28].copy_from_slice(&1000u16.to_be_bytes());
+        assert!(matches_size_probe(&reply, 1000, local));
+        assert!(!matches_size_probe(&reply, 1200, local));
+        assert!(!matches_size_probe(&reply, 1000, Ipv4Addr::LOCALHOST));
+        reply[27] ^= 1;
+        assert!(!matches_size_probe(&reply, 1000, local));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 // Additional terms: core/direct/NOTICE.md (repository root; AGPL-3.0 sections 7(b), 7(c)).
 // Pre-existing and third-party authorship, rights, and licenses are preserved.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -28,7 +28,7 @@ pub const INNER_MTU: usize = 1200;
 const DEFAULT_CONFIG: &str = "aether.toml";
 static INITIALIZED: std::sync::Once = std::sync::Once::new();
 
-fn parse_local_v4(s: &str) -> Ipv4Addr {
+pub(crate) fn parse_local_v4(s: &str) -> Ipv4Addr {
     s.split('/')
         .next()
         .unwrap_or(s)
@@ -46,6 +46,10 @@ pub struct StartOptions {
     pub forced_peer: Option<SocketAddr>,
     #[cfg(feature = "direct-support")]
     pub direct_retry_skip_ip: Option<std::net::IpAddr>,
+    #[cfg(feature = "direct-support")]
+    pub direct_preferred_peer: Option<SocketAddr>,
+    #[cfg(feature = "direct-support")]
+    pub direct_h2_sni: Option<String>,
     pub scan_mode: ScanMode,
     pub ip_scan: IpScan,
     pub obfuscation_profile: Option<String>,
@@ -54,6 +58,10 @@ pub struct StartOptions {
     pub endpoint_cache_path: Option<String>,
     pub endpoint_discovery: EndpointDiscovery,
     pub masque_transport: MasqueTransport,
+    pub pow_h2_sni: Option<String>,
+    pub pow_h2_network: Option<String>,
+    #[cfg(feature = "pow-diagnostics")]
+    pub(crate) pow_diagnostic_round: Option<u8>,
     pub h2_carrier_peer: Option<SocketAddr>,
     pub h2_carrier_config: Option<String>,
     pub tls_curve_preset: TlsCurvePreset,
@@ -191,6 +199,10 @@ impl StartOptions {
             forced_peer: None,
             #[cfg(feature = "direct-support")]
             direct_retry_skip_ip: None,
+            #[cfg(feature = "direct-support")]
+            direct_preferred_peer: None,
+            #[cfg(feature = "direct-support")]
+            direct_h2_sni: None,
             scan_mode: ScanMode::Balanced,
             ip_scan: IpScan::V4,
             obfuscation_profile: None,
@@ -199,6 +211,10 @@ impl StartOptions {
             endpoint_cache_path: None,
             endpoint_discovery: EndpointDiscovery::Cache,
             masque_transport: MasqueTransport::H3,
+            pow_h2_sni: None,
+            pow_h2_network: None,
+            #[cfg(feature = "pow-diagnostics")]
+            pow_diagnostic_round: None,
             h2_carrier_peer: None,
             h2_carrier_config: None,
             tls_curve_preset: TlsCurvePreset::Chrome,
@@ -360,6 +376,10 @@ pub async fn run_cli() -> Result<()> {
 }
 
 pub async fn start(options: StartOptions) -> Result<()> {
+    #[cfg(feature = "pow-diagnostics")]
+    if let Some(round) = options.pow_diagnostic_round {
+        return crate::pow_diagnostics::run(&options, round).await;
+    }
     apply_runtime_options(&options);
     initialize();
 
@@ -1129,33 +1149,61 @@ fn clean_h2_path(config_path: &str) -> String {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CleanH2List {
     peers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    routes: Vec<(String, PowH2Route)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PowH2Route {
+    peer: SocketAddr,
+    sni: String,
+}
+
+impl CleanH2List {
+    fn saved_route(&self, network: &str, names: &[String]) -> Option<PowH2Route> {
+        self.routes.iter()
+            .find(|(key, route)| key == network && names.contains(&route.sni))
+            .map(|(_, route)| route.clone())
+    }
+
+    fn remember_route(&mut self, network: &str, route: &PowH2Route) {
+        self.routes.retain(|(key, saved)| key != network || saved.sni != route.sni);
+        self.routes.insert(0, (network.to_owned(), route.clone()));
+        self.routes.truncate(32);
+    }
+}
+
+fn read_clean_h2(config_path: &str) -> CleanH2List {
+    fs::read(clean_h2_path(config_path)).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 pub fn load_clean_h2(config_path: &str) -> Vec<SocketAddr> {
-    let Ok(text) = fs::read_to_string(clean_h2_path(config_path)) else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_str::<CleanH2List>(&text) else {
-        return Vec::new();
-    };
-    list.peers
+    read_clean_h2(config_path).peers
         .into_iter()
         .filter_map(|peer| peer.parse().ok())
         .collect()
 }
 
 fn write_clean_h2(config_path: &str, peers: &[SocketAddr]) {
+    let mut list = read_clean_h2(config_path);
+    list.peers = peers.iter().map(|peer| peer.to_string()).collect();
+    write_clean_h2_list(config_path, &list);
+}
+
+fn write_clean_h2_list(config_path: &str, list: &CleanH2List) {
     let path = clean_h2_path(config_path);
     if let Some(parent) = Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
             let _ = fs::create_dir_all(parent);
         }
     }
-    let list = CleanH2List {
-        peers: peers.iter().map(|peer| peer.to_string()).collect(),
-    };
-    if let Ok(json) = serde_json::to_vec(&list) {
-        let _ = fs::write(path, json);
+    if let Ok(json) = serde_json::to_vec(list) {
+        let temporary = format!("{path}.tmp");
+        if fs::write(&temporary, json).is_ok() {
+            let _ = fs::rename(&temporary, path);
+        }
     }
 }
 
@@ -1232,6 +1280,78 @@ fn assigned_masque_peer(identity: &account::Identity) -> Option<SocketAddr> {
         return Some(addr);
     }
     format!("{host}:443").parse().ok()
+}
+
+fn use_aether_consumer_h2_pool(options: &StartOptions) -> bool {
+    cfg!(feature = "pow")
+        && options.masque_transport == MasqueTransport::H2
+        && !prober::zero_trust_mode()
+}
+
+pub(crate) const POW_H2_SERVICE_SNI: &str = "consumer-masque.cloudflareclient.com";
+
+fn pow_h2_snis(raw: &str) -> Result<Vec<String>> {
+    let raw = raw.trim();
+    let name = raw.strip_suffix('.').unwrap_or(raw).to_ascii_lowercase();
+    if name == "auto" {
+        return Ok(["chatgpt.com", POW_H2_SERVICE_SNI].map(str::to_owned).into());
+    }
+    let valid = name.len() <= 253 && name.rsplit_once('.').is_some_and(|(_, last)| {
+        last.bytes().any(|byte| byte.is_ascii_alphabetic())
+    }) && name.split('.').all(|part| {
+        !part.is_empty() && part.len() <= 63
+            && !part.starts_with('-') && !part.ends_with('-')
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    if valid {
+        Ok(vec![name])
+    } else {
+        Err(AetherError::Other("MASQUE H2 SNI must be a DNS hostname".into()))
+    }
+}
+
+fn pow_h2_network(options: &StartOptions) -> Option<&str> {
+    options.pow_h2_network.as_deref().filter(|key| {
+        key.len() == 20 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn remember_pow_h2_route(options: &StartOptions, route: PowH2Route) {
+    let mut list = read_clean_h2(&options.config_path);
+    if let Some(network) = pow_h2_network(options) {
+        list.remember_route(network, &route);
+    }
+    let peer = route.peer.to_string();
+    list.peers.retain(|saved| saved != &peer);
+    list.peers.insert(0, peer);
+    list.peers.truncate(16);
+    write_clean_h2_list(&options.config_path, &list);
+}
+
+fn forget_pow_h2_route(options: &StartOptions, route: &PowH2Route) {
+    let Some(network) = pow_h2_network(options) else { return };
+    let mut list = read_clean_h2(&options.config_path);
+    let count = list.routes.len();
+    list.routes.retain(|(key, saved)| key != network || saved != route);
+    if list.routes.len() != count {
+        write_clean_h2_list(&options.config_path, &list);
+    }
+}
+
+fn active_certificate_retry_peers(
+    identity: &account::Identity,
+    options: &StartOptions,
+) -> Vec<(SocketAddr, &'static str)> {
+    if use_aether_consumer_h2_pool(options) {
+        assigned_masque_peer(identity)
+            .map(|peer| SocketAddr::new(peer.ip(), 443))
+            .filter(masque_ip_ok)
+            .map(|peer| (peer, "account"))
+            .into_iter()
+            .collect()
+    } else {
+        certificate_retry_peers()
+    }
 }
 
 fn masque_transport_label() -> &'static str {
@@ -1460,14 +1580,14 @@ async fn quick_verify_masque_peer(
 
 /// What a single gateway attempt told us.
 ///
-/// The distinction matters because the three failures in the field logs mean
-/// completely different things and only one of them is worth retrying elsewhere:
+/// A probe can accept a gateway or fail at either the transport or HTTP layer.
+/// A CONNECT-IP 400 is an HTTP rejection before tunnel validation.
 ///
-///   * `masque: h2 connect-ip status 400` — TCP and TLS succeeded and a real
-///     Cloudflare edge answered, refusing the CONNECT. The device certificate is
-///     not valid for MASQUE. Trying another gateway cannot fix that.
-///   * `other: h2 verify timeout` / `tls: ... reset by peer` — this peer does not
-///     serve connect-ip, or the path to it is blocked. Move on.
+/// A 400 alone gives no verdict on the device certificate. Identity rejection
+/// requires a qualifying response such as a CONNECT-IP 401 or 403.
+/// Clean probes are preliminary: the production tunnel can still fail before
+/// its data-plane validation. Such failures are handled by the tunnel loop.
+/// The probe outcome here only controls candidate discovery.
 enum PeerOutcome {
     Accepted,
     /// The edge answered and rejected our identity (4xx on the CONNECT).
@@ -1548,6 +1668,7 @@ async fn accept_with_fresh_certificates(
     options: &StartOptions,
     peers: &[(SocketAddr, &'static str)],
     allow_scan: bool,
+    excluded_h2: &HashSet<SocketAddr>,
 ) -> Result<SocketAddr> {
     for round in 1..=CERTIFICATE_ROUNDS {
         let Some(fresh) = refresh_refused_masque_identity(identity, options).await else {
@@ -1557,7 +1678,10 @@ async fn accept_with_fresh_certificates(
         };
         *identity = fresh;
         prober::reset_identity_rejections();
-        match dial_masque_pass(identity, peers, options).await {
+        let candidates: Vec<_> = peers.iter().copied()
+            .filter(|(peer, _)| !masque_h2::enabled() || !excluded_h2.contains(peer))
+            .collect();
+        match dial_masque_pass(identity, &candidates, options).await {
             PassOutcome::Connected(peer) => return Ok(peer),
             PassOutcome::IdentityRejected(_) => {
                 crate::ffi::record_log(format!(
@@ -1581,7 +1705,7 @@ async fn accept_with_fresh_certificates(
                     "New certificate saved. The known gateways did not answer, so the scan continues with this certificate.",
                 );
                 prober::reset_identity_rejections();
-                match hunt_masque_peer(identity, options.scan_mode, options.ip_scan, options).await
+                match hunt_masque_peer(identity, options.scan_mode, options.ip_scan, options, excluded_h2).await
                 {
                     Ok(peer) => return Ok(peer),
                     Err(error) => {
@@ -1982,6 +2106,7 @@ async fn hunt_masque_peer(
     mode: prober::ScanMode,
     ip: prober::IpScan,
     options: &StartOptions,
+    excluded_h2: &HashSet<SocketAddr>,
 ) -> Result<SocketAddr> {
     log::info!("[*] hunting for a working MASQUE gateway (CONNECT-IP verification)");
     let ports = if masque_h2::enabled() {
@@ -2008,7 +2133,18 @@ async fn hunt_masque_peer(
         local_ipv4: parse_local_v4(&identity.ipv4),
     };
 
-    let best = match prober::hunt_best_gateway(&probe, mode).await {
+    let result = if masque_h2::enabled() {
+        let pool = if use_aether_consumer_h2_pool(options) {
+            crate::ffi::record_log("MASQUE H2: scanning Aether v2.4.0 personal WARP gateway pool");
+            prober::GatewayPool::AetherConsumerH2(assigned_masque_peer(identity))
+        } else {
+            prober::GatewayPool::Legacy
+        };
+        prober::hunt_best_gateway_excluding(&probe, mode, excluded_h2, pool).await
+    } else {
+        prober::hunt_best_gateway(&probe, mode).await
+    };
+    let best = match result {
         Ok(best) => best,
         Err(error) if !masque_h2::enabled() => {
             log::warn!(
@@ -2023,7 +2159,10 @@ async fn hunt_masque_peer(
             crate::ffi::record_log("Checking Cloudflare CDN anycast for HTTP/2");
             if let Some(best) = prober::verify_cached_gateways(
                 &h2_probe,
-                masque_gateway_peers(),
+                masque_gateway_peers()
+                    .into_iter()
+                    .filter(|peer| !excluded_h2.contains(peer))
+                    .collect(),
             )
             .await
             {
@@ -2060,6 +2199,169 @@ async fn hunt_masque_peer(
         best.ip, best.port, best.rtt
     ));
     Ok(SocketAddr::new(best.ip, best.port))
+}
+
+fn exclude_h2_bad_request(
+    result: &Result<()>,
+    peer: SocketAddr,
+    excluded: &mut HashSet<SocketAddr>,
+) -> bool {
+    if !matches!(result, Err(AetherError::H2ConnectRejected(400))) {
+        return false;
+    }
+    excluded.insert(peer);
+    true
+}
+
+async fn run_pow_h2(
+    mut identity: account::Identity,
+    options: &StartOptions,
+    lastconn_path: &str,
+    names: &[String],
+) -> Result<()> {
+    const SAVED_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+    masque_h2::set_preferred(true);
+    masque_h2::use_extended_connect(false);
+    let forced = masque_h2::h2_peer_override().or(options.forced_peer).map(masque_h2::h2_peer);
+    let saved_only = options.endpoint_discovery == EndpointDiscovery::CleanOnly;
+    let mut warm = VecDeque::new();
+    if forced.is_some() || options.endpoint_discovery != EndpointDiscovery::Fresh {
+        let memory = read_clean_h2(&options.config_path);
+        let use_legacy_peers = saved_only || memory.routes.is_empty();
+        let saved = pow_h2_network(options)
+            .and_then(|key| memory.saved_route(key, names))
+            .filter(|route| forced.map_or_else(|| masque_ip_ok(&route.peer), |peer| route.peer == peer));
+        if let Some(route) = &saved {
+            warm.push_back(route.clone());
+        }
+        let cached_peers = memory.peers.into_iter()
+            .filter(|_| use_legacy_peers)
+            .filter_map(|peer| peer.parse::<SocketAddr>().ok())
+            .filter(masque_ip_ok);
+        let fallback_limit = if saved_only { 16 } else { 1 };
+        let peers: Vec<_> = forced.map(|peer| vec![peer]).unwrap_or_else(|| {
+            saved.as_ref().map(|route| route.peer).into_iter().chain(cached_peers)
+                .take(fallback_limit).collect()
+        });
+        for peer in peers {
+            if saved.is_some() && forced.is_none() && !saved_only {
+                break;
+            }
+            for name in names {
+                let route = PowH2Route { peer, sni: name.clone() };
+                if !warm.contains(&route) {
+                    warm.push_back(route);
+                }
+            }
+        }
+    }
+
+    crate::ffi::record_log(format!("MASQUE H2: {} SNI candidates", names.len()));
+    let mut excluded = HashMap::<SocketAddr, HashSet<String>>::new();
+    let mut certificate_rounds = 0;
+    prober::reset_identity_rejections();
+    loop {
+        let mut selected = None;
+        while let Some(route) = warm.pop_front() {
+            crate::ffi::record_log(format!("Trying saved H2 route {} with SNI {}", route.peer, route.sni));
+            let mut cfg = saved_h2_config(&identity, route.peer);
+            cfg.sni.clone_from(&route.sni);
+            match masque_h2::verify_h2(&cfg, SAVED_BUDGET).await {
+                Ok(_) => {
+                    selected = Some(route);
+                    break;
+                }
+                Err(error) => {
+                    if route.sni == POW_H2_SERVICE_SNI {
+                        prober::note_probe_failure(&error.to_string());
+                    }
+                    forget_pow_h2_route(options, &route);
+                    excluded.entry(route.peer).or_default().insert(route.sni);
+                }
+            }
+        }
+
+        let mut auth_rejections = prober::identity_rejections();
+        if selected.is_none() && forced.is_none() && !saved_only {
+            let probe = prober::MasqueProbe {
+                sni: names[0].clone(),
+                authority: quic::default_authority().to_string(),
+                path: quic::default_path().to_string(),
+                cert_pem: std::sync::Arc::from(identity.cert_pem.clone()),
+                key_pem: std::sync::Arc::from(identity.key_pem.clone()),
+                ech_config_list: None,
+                noize: noize_config(options.masque_profile()),
+                tls_curve_preset: options.tls_curve_preset,
+                ports: vec![443],
+                ip: options.ip_scan,
+                local_ipv4: parse_local_v4(&identity.ipv4),
+            };
+            let scanned = prober::hunt_pow_h2_gateway(
+                &probe, options.scan_mode, assigned_masque_peer(&identity), names, &excluded,
+            ).await;
+            auth_rejections += prober::identity_rejections();
+            match scanned {
+                Ok((result, sni)) => {
+                    selected = Some(PowH2Route {
+                        peer: SocketAddr::new(result.ip, result.port),
+                        sni,
+                    });
+                }
+                Err(error) if auth_rejections < 2 => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+        }
+
+        let Some(route) = selected else {
+            if certificate_rounds >= CERTIFICATE_ROUNDS
+                || auth_rejections < 2
+                || forced.is_some() || saved_only
+            {
+                return Err(AetherError::NoCleanEndpoint);
+            }
+            let Some(fresh) = refresh_refused_masque_identity(&identity, options).await else {
+                return Err(AetherError::Masque("could not issue another MASQUE certificate".into()));
+            };
+            identity = fresh;
+            certificate_rounds += 1;
+            excluded.clear();
+            prober::reset_identity_rejections();
+            continue;
+        };
+        crate::ffi::record_log(format!("Selected {} (SNI {})", route.peer, route.sni));
+        crate::ffi::emit_status("masque_peer_selected", None);
+        let started_at = std::time::Instant::now();
+        let result = run_masque_tunnel(
+            &identity, route.peer, None, options.listen, options,
+            forced.is_none().then_some(lastconn_path), Some(&route.sni),
+        ).await;
+        let was_ready = crate::ffi::clear_ready();
+        crate::ffi::emit_status("masque_peer_released", None);
+        let error = result.err().unwrap_or_else(|| AetherError::Masque("tunnel closed".into()));
+        crate::ffi::record_log(format!("MASQUE H2 {} (SNI {}) ended: {error}", route.peer, route.sni));
+        crate::ffi::emit_status("connecting", Some(format!("MASQUE H2 path interrupted: {error}")));
+        if was_ready {
+            certificate_rounds = 0;
+            excluded.clear();
+            prober::reset_identity_rejections();
+        }
+        if was_ready && started_at.elapsed() >= std::time::Duration::from_secs(30) {
+            warm.push_front(route);
+            tokio::time::sleep(masque_reconnect_delay()).await;
+        } else {
+            let peers = warm.iter().any(|candidate| candidate.peer == route.peer);
+            if forced.is_some() || saved_only {
+                if peers || (saved_only && !warm.is_empty()) {
+                    continue;
+                }
+                return Err(error);
+            }
+            forget_pow_h2_route(options, &route);
+            excluded.entry(route.peer).or_default().insert(route.sni);
+        }
+    }
 }
 
 async fn run_masque(
@@ -2103,10 +2405,17 @@ async fn run_masque(
     if options.masque_transport == MasqueTransport::H3Experimental {
         return run_experimental_h3(&identity, ech, listen, &lastconn_path, options).await;
     }
+    if use_aether_consumer_h2_pool(options) {
+        if let Some(raw) = &options.pow_h2_sni {
+            return run_pow_h2(identity, options, &lastconn_path, &pow_h2_snis(raw)?).await;
+        }
+    }
 
+    let upstream_h2_pool = use_aether_consumer_h2_pool(options);
     let mut quick_peer: Option<SocketAddr> = None;
     let mut known: Vec<(SocketAddr, &'static str)> = Vec::new();
     let mut seen: HashSet<SocketAddr> = HashSet::new();
+    let mut excluded_h2 = HashSet::new();
 
     if forced.is_none() {
         if let Some(assigned) = std::env::var("AETHER_TEAM_ENDPOINT")
@@ -2128,7 +2437,7 @@ async fn run_masque(
         //
         // A gateway that worked here a moment ago is better evidence than one the
         // API named, so it leads.
-        if options.endpoint_discovery == EndpointDiscovery::Cache {
+        if !upstream_h2_pool && options.endpoint_discovery == EndpointDiscovery::Cache {
             if let Some(cached) = lastconn::load(&lastconn_path) {
                 if let Ok(peer) = cached.peer.parse::<SocketAddr>() {
                     if want_quick_reconnect(&cached).await && masque_ip_ok(&peer) && seen.insert(peer) {
@@ -2142,7 +2451,7 @@ async fn run_masque(
                 known.push((assigned, "account"));
             }
         }
-        if options.endpoint_discovery == EndpointDiscovery::Cache {
+        if !upstream_h2_pool && options.endpoint_discovery == EndpointDiscovery::Cache {
             for gateway in cached_masque_gateways(options) {
                 if seen.insert(gateway) {
                     known.push((gateway, "cached"));
@@ -2163,11 +2472,21 @@ async fn run_masque(
         if prefer_h2 {
             masque_h2::set_preferred(true);
             masque_h2::use_extended_connect(false);
+            let saved_limit = match (upstream_h2_pool, options.endpoint_discovery) {
+                (true, EndpointDiscovery::Fresh) => 0,
+                (true, EndpointDiscovery::Cache) => 1,
+                _ => usize::MAX,
+            };
             let saved: Vec<SocketAddr> = load_clean_h2(&options.config_path)
                 .into_iter()
                 .filter(|peer| masque_ip_ok(peer))
+                .take(saved_limit)
                 .collect();
+            prober::reset_identity_rejections();
             if saved.is_empty() {
+                if upstream_h2_pool && options.endpoint_discovery == EndpointDiscovery::CleanOnly {
+                    return Err(AetherError::Other("no saved clean HTTP/2 addresses".into()));
+                }
                 crate::ffi::record_log(
                     "Clean HTTP/2 list is empty. Starting the HTTP/2 scan.",
                 );
@@ -2186,6 +2505,7 @@ async fn run_masque(
                     options,
                     &saved_peers,
                     options.endpoint_discovery != EndpointDiscovery::CleanOnly,
+                    &HashSet::new(),
                 )
                 .await
                 {
@@ -2204,6 +2524,9 @@ async fn run_masque(
                     "saved clean IPs did not answer".into(),
                 ));
             } else {
+                if upstream_h2_pool {
+                    excluded_h2.extend(saved.iter().copied());
+                }
                 crate::ffi::record_log(
                     "Every saved address failed. Starting the HTTP/2 scan.",
                 );
@@ -2237,7 +2560,7 @@ async fn run_masque(
                 quick_peer = Some(peer);
             }
             PassOutcome::IdentityRejected(_) => {
-                match accept_with_fresh_certificates(&mut identity, options, &port_1701, false)
+                match accept_with_fresh_certificates(&mut identity, options, &port_1701, false, &HashSet::new())
                     .await
                 {
                     Ok(peer) => {
@@ -2295,7 +2618,7 @@ async fn run_masque(
         }
 
         let mut identity_rejections = 0u32;
-        if quick_peer.is_none() {
+        if quick_peer.is_none() && !upstream_h2_pool {
         match dial_masque_pass(&identity, &h3_candidates, options).await {
             PassOutcome::Connected(peer) => quick_peer = Some(peer),
             PassOutcome::IdentityRejected(count) if count >= IDENTITY_REJECTED_LIMIT => {
@@ -2309,6 +2632,7 @@ async fn run_masque(
                     options,
                     &retry_peers,
                     !masque_h2::enabled(),
+                    &HashSet::new(),
                 )
                 .await
                 {
@@ -2350,6 +2674,7 @@ async fn run_masque(
                         options,
                         &certificate_retry_peers(),
                         false,
+                        &HashSet::new(),
                     )
                     .await
                     {
@@ -2413,16 +2738,19 @@ async fn run_masque(
                         options.scan_mode,
                         options.ip_scan,
                         options,
+                        &excluded_h2,
                     )
                     .await
                     {
                         Ok(peer) => peer,
-                        Err(e) if prober::identity_rejections() > 0 => {
+                        Err(_) if prober::identity_rejections() > 0 => {
+                            let retry_peers = active_certificate_retry_peers(&identity, options);
                             match accept_with_fresh_certificates(
                                 &mut identity,
                                 options,
-                                &certificate_retry_peers(),
+                                &retry_peers,
                                 options.endpoint_discovery != EndpointDiscovery::CleanOnly,
+                                &excluded_h2,
                             )
                             .await
                             {
@@ -2470,19 +2798,49 @@ async fn run_masque(
 
         last_good_peer = Some(peer);
 
-        let reconnect_detail =
-            match run_masque_tunnel(
-                &identity,
-                peer,
-                ech.clone(),
-                listen,
-                options,
-                forced.is_none().then_some(lastconn_path.as_str()),
-            )
-            .await {
-                Ok(()) => "MASQUE tunnel closed; reconnecting".to_string(),
-                Err(e) => format!("MASQUE tunnel ended: {e}; reconnecting"),
-            };
+        #[cfg(all(target_os = "android", feature = "pow"))]
+        let report_peer_setup = options.masque_transport == MasqueTransport::H2;
+        #[cfg(all(target_os = "android", feature = "pow"))]
+        if report_peer_setup {
+            crate::ffi::emit_status("masque_peer_selected", None);
+        }
+        let tunnel_result = run_masque_tunnel(
+            &identity,
+            peer,
+            ech.clone(),
+            listen,
+            options,
+            forced.is_none().then_some(lastconn_path.as_str()),
+            None,
+        )
+        .await;
+        #[cfg(feature = "pow")]
+        if crate::ffi::clear_ready() {
+            excluded_h2.clear();
+        }
+        #[cfg(all(target_os = "android", feature = "pow"))]
+        if report_peer_setup {
+            crate::ffi::emit_status("masque_peer_released", None);
+        }
+        if cfg!(feature = "pow")
+            && exclude_h2_bad_request(&tunnel_result, masque_h2::h2_peer(peer), &mut excluded_h2)
+        {
+            forget_clean_h2(&options.config_path, peer);
+            last_good_peer = None;
+            if forced.is_some() || masque_h2::h2_peer_override().is_some() {
+                return tunnel_result;
+            }
+            let detail = format!(
+                "MASQUE H2: CONNECT-IP 400 from {peer} before validation; skipping it for this search"
+            );
+            crate::ffi::record_log(&detail);
+            crate::ffi::emit_status("connecting", Some(detail));
+            continue;
+        }
+        let reconnect_detail = match tunnel_result {
+            Ok(()) => "MASQUE tunnel closed; reconnecting".to_string(),
+            Err(e) => format!("MASQUE tunnel ended: {e}; reconnecting"),
+        };
         log::warn!("[-] {reconnect_detail}");
         crate::ffi::record_log(&reconnect_detail);
         let startup_failed = reconnect_detail.contains("startup timed out")
@@ -2554,6 +2912,7 @@ async fn run_experimental_h3(
             listen,
             options,
             options.forced_peer.is_none().then_some(lastconn_path),
+            None,
         )
         .await;
         if crate::ffi::clear_ready() {
@@ -2612,10 +2971,23 @@ pub async fn open_scan_carrier(
     peer: SocketAddr,
     trace: Option<std::sync::Arc<masque_h2::CarrierStartupTrace>>,
 ) -> Result<ScanTunnel<crate::h3_carrier::Carrier>> {
+    open_scan_carrier_cached(identity, peer, trace, &tls::CarrierVerifier::new(), None).await
+}
+
+pub async fn open_scan_carrier_cached(
+    identity: &account::Identity,
+    peer: SocketAddr,
+    trace: Option<std::sync::Arc<masque_h2::CarrierStartupTrace>>,
+    verifier: &tls::CarrierVerifier,
+    sni: Option<&str>,
+) -> Result<ScanTunnel<crate::h3_carrier::Carrier>> {
     let mut cfg = saved_h2_config(identity, peer);
+    if let Some(name) = sni {
+        cfg.sni = name.to_owned();
+    }
     cfg.pin_endpoint = true;
     cfg.expected_pins = consts::MASQUE_PINS.iter().map(|pin| pin.to_vec()).collect();
-    match tls::authenticate_h2_carrier(peer, &cfg.sni, &cfg.cert_pem, &cfg.key_pem).await {
+    match tls::authenticate_h2_carrier(peer, &cfg.sni, &cfg.cert_pem, &cfg.key_pem, verifier).await {
         Ok(pin) => cfg.expected_pins.push(pin.to_vec()),
         Err(error) => log::debug!("H2 carrier {peer} Web PKI: {error}"),
     }
@@ -2931,6 +3303,7 @@ async fn run_masque_tunnel(
     listen: SocketAddr,
     options: &StartOptions,
     lastconn_path: Option<&str>,
+    pow_h2_sni: Option<&str>,
 ) -> Result<()> {
     let experimental_h3 = options.masque_transport.verifies_h3_payload();
     let (chans, internals) = quic::channels();
@@ -2992,7 +3365,7 @@ async fn run_masque_tunnel(
     let mut tunnel_task = if use_h2 {
         let h2cfg = masque_h2::H2TunnelConfig {
             peer: masque_h2::h2_peer(peer),
-            sni: consts::L4_CONNECT_SNI.to_string(),
+            sni: pow_h2_sni.unwrap_or(consts::L4_CONNECT_SNI).to_owned(),
             authority: quic::default_authority().to_string(),
             path: quic::default_path().to_string(),
             cert_pem: identity.cert_pem.clone(),
@@ -3025,6 +3398,9 @@ async fn run_masque_tunnel(
             Ok(Err(_)) => {
                 let message = match (&mut tunnel_task).await {
                     Ok(Ok(())) => "tunnel exited before validation".to_string(),
+                    Ok(Err(error @ AetherError::H2ConnectRejected(400))) if cfg!(feature = "pow") => {
+                        return Err(error);
+                    }
                     Ok(Err(e)) => format!("tunnel failed before validation: {e}"),
                     Err(e) => format!("tunnel task join error: {e}"),
                 };
@@ -3053,7 +3429,12 @@ async fn run_masque_tunnel(
             lastconn::save(path, &peer.to_string(), options.masque_profile());
         }
         if use_h2 {
-            remember_clean_h2(&options.config_path, peer);
+            if let Some(sni) = pow_h2_sni {
+                remember_pow_h2_route(options, PowH2Route { peer, sni: sni.to_owned() });
+                crate::ffi::record_log(format!("MASQUE H2 ready: {peer} with SNI {sni}"));
+            } else {
+                remember_clean_h2(&options.config_path, peer);
+            }
             crate::ffi::record_log(format!("Saved clean HTTP/2 address {peer}"));
         }
         match (&mut tunnel_task).await {
@@ -3677,13 +4058,15 @@ pub async fn establish_wg(
     let (outbound_tx, outbound_rx) = tokio::sync::mpsc::channel(sysprofile::channel_capacity());
     let (inbound_tx, inbound_rx) = tokio::sync::mpsc::channel(sysprofile::channel_capacity());
 
+    // The probe belongs to this carrier attempt, including during parallel selection.
+    let verified_mtu = if wireguard::DIRECT_CORE { session.verified_ipv4_mtu } else { None };
     let tunnel = wireguard::WgTunnel::from_established(
         session,
         std::sync::Arc::new(profile),
         inbound_tx,
         ipv4,
     );
-    let stack = netstack::spawn(&identity.ipv4, &identity.ipv6, mtu, inbound_rx, outbound_tx)?;
+    let stack = netstack::spawn_with_ipv4_mtu(&identity.ipv4, &identity.ipv6, mtu, inbound_rx, outbound_tx, verified_mtu)?;
 
     let exit = tokio::spawn(async move {
         match tunnel.run(outbound_rx).await {
@@ -4330,7 +4713,43 @@ fn spawn_masque_cache_refresh(probe: prober::MasqueProbe, cache_path: Option<Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pow_h2_auto_uses_alternatives_and_validates_manual_names() {
+        assert_eq!(
+            pow_h2_snis("auto").unwrap(),
+            ["chatgpt.com", "consumer-masque.cloudflareclient.com"]
+        );
+        assert_eq!(pow_h2_snis(" CDNJS.Cloudflare.COM. ").unwrap(), ["cdnjs.cloudflare.com"]);
+        for invalid in ["", "*.example.com", "192.0.2.1", "https://example.com", "bad..example.com", "bad\\.example.com", "-bad.example.com"] {
+            assert!(pow_h2_snis(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn pow_h2_memory_keeps_route_on_its_network_and_respects_the_name() {
+        let legacy: CleanH2List = serde_json::from_str(r#"{"peers":["192.0.2.4:443"]}"#).unwrap();
+        assert!(legacy.routes.is_empty());
+        let route = PowH2Route { peer: "192.0.2.4:443".parse().unwrap(), sni: "chatgpt.com".into() };
+        let mut list = legacy;
+        list.remember_route("first-network", &route);
+        assert_eq!(list.saved_route("first-network", &pow_h2_snis("auto").unwrap()), Some(route));
+        assert_eq!(list.saved_route("other-network", &pow_h2_snis("auto").unwrap()), None);
+        assert_eq!(list.saved_route("first-network", &pow_h2_snis("cdnjs.cloudflare.com").unwrap()), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn only_a_real_h2_400_excludes_a_peer_from_this_search() {
+        let first = "192.0.2.1:443".parse().unwrap();
+        let second = "192.0.2.2:443".parse().unwrap();
+        let mut excluded = HashSet::new();
+        assert!(!exclude_h2_bad_request(&Err(AetherError::H2ConnectRejected(403)), first, &mut excluded));
+        assert!(!exclude_h2_bad_request(&Err(AetherError::Masque("h2 connect-ip status 400".into())), first, &mut excluded));
+        assert!(exclude_h2_bad_request(&Err(AetherError::H2ConnectRejected(400)), first, &mut excluded));
+        assert!(excluded.contains(&first));
+        assert!(!excluded.contains(&second));
+    }
 
     #[test]
     fn h3_scan_keeps_port_alternatives_and_respects_ip_family() {

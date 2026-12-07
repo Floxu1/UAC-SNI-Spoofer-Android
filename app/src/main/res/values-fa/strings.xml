@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="vpn_connecting_notification">در حال اتصال به UAC…</string>
+    <string name="notification_engine_connected">اتصال %1$s برقرار است</string>
+    <string name="proxy_connecting_notification">در حال راه‌اندازی پروکسی…</string>
+    <string name="vpn_failed_notification">اتصال UAC ناموفق بود</string>
+    <string name="vpn_kill_switch_notification">کلید قطع اضطراری فعال است</string>
+    <string name="vpn_paused_notification">اتصال VPN موقتاً متوقف است</string>
+    <string name="proxy_paused_notification">ترافیک پروکسی موقتاً مستقیم است</string>
+    <string name="notification_disconnect">قطع اتصال</string>
+    <string name="notification_close">بستن</string>
+    <string name="notification_pause">توقف موقت</string>
+    <string name="notification_resume">ادامه</string>
     <string name="settings_backup_title">پشتیبان تنظیمات</string>
     <string name="settings_backup_summary">ذخیرهٔ تم، زبان، موتورها و گزینه‌های اتصال در یک فایل JSON</string>
     <string name="settings_restore_title">بازیابی از فایل</string>

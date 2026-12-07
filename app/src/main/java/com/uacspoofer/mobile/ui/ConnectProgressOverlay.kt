@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -234,9 +235,8 @@ internal fun ConnectProgressOverlay(
             }
             ConnectOverlayEngine.DIRECT -> {
                 val status = checkNotNull(directStatus)
-                val scan = status.ipScan
                 OverlayData(
-                    ConnectProgressModel.directSteps(status.phase, status.lastActivePhase, scan != null),
+                    ConnectProgressModel.directSteps(status),
                     directProgressDetail(status),
                     status.startedAt,
                 )
@@ -476,6 +476,7 @@ internal fun ConnectProgressOverlay(
 
 @Composable
 private fun directProgressDetail(status: DirectStatus): String = when {
+    status.openDirectStep != null -> ConnectProgressModel.openDirectDetail(status, LocalHomePersian.current)
     status.phase == DirectPhase.SCANNING -> status.ipScan?.let { directScanCount(it) }
         ?: homeText("Checking routes…", "در حال بررسی مسیرها…")
     status.phase == DirectPhase.FAILED -> homeText("Check the connection steps below.", "مراحل اتصال را پایین صفحه ببینید.")
@@ -508,7 +509,14 @@ private fun DirectConnectDetails(
                 .fillMaxWidth().animateContentSize(tween(250)),
         ) {
             val listHeight = minOf(200.dp, maxHeight * 0.28f)
-            val steps = ConnectProgressModel.directSteps(status.phase, status.lastActivePhase, status.ipScan != null)
+            val steps = ConnectProgressModel.directSteps(status)
+            val openDirectSteps = ConnectProgressModel.openDirectSteps(status, LocalHomePersian.current)
+            val listState = rememberLazyListState()
+            LaunchedEffect(status.openDirectStep, status.relayAttempt, status.phase, expanded) {
+                if (expanded && openDirectSteps.isNotEmpty()) {
+                    listState.animateScrollToItem(ConnectProgressModel.focusIndex(openDirectSteps).coerceAtLeast(0))
+                }
+            }
             val font = homeLocalizedFont()
             val paint = directPanelPaint(primary = true)
             val accent = paint.border
@@ -570,7 +578,30 @@ private fun DirectConnectDetails(
                             )
                         }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(UacColors.Divider))
-                        LazyColumn(Modifier.heightIn(max = listHeight).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(Modifier.heightIn(max = listHeight).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(openDirectSteps, key = { it.key }) { step ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    PulseDot(
+                                        if (step.state == MiniStepState.RUNNING) accent else step.state.color(),
+                                        step.state == MiniStepState.RUNNING,
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(homeText(step.english, step.persian), color = UacColors.TextPrimary,
+                                            fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFamily = font)
+                                        if (step.state == MiniStepState.RUNNING || step.state == MiniStepState.FAILED) {
+                                            Text(step.detail, color = if (step.state == MiniStepState.FAILED) UacColors.ErrorRed
+                                                else UacColors.TextSecondary, fontSize = 11.sp, lineHeight = 17.sp, fontFamily = font)
+                                        }
+                                    }
+                                    if (step.state == MiniStepState.DONE) {
+                                        Text(homeText("Done", "انجام شد"), color = UacColors.ConnectedGreen, fontSize = 10.sp, fontFamily = font)
+                                    }
+                                }
+                            }
                             if (selected != null) {
                                 item("selected-route") {
                                     DirectResultRow(
@@ -598,9 +629,9 @@ private fun DirectConnectDetails(
                                 }
                                 if (scanning || showChecks) directIpChecks(scan, scanning, font, accent)
                             }
-                            if (status.phase == DirectPhase.FAILED ||
+                            if (openDirectSteps.isEmpty() && (status.phase == DirectPhase.FAILED ||
                                 (selected == null && scan == null && status.selectedDnsLabel == null)
-                            ) {
+                            )) {
                                 item("current-detail") {
                                     Text(
                                         if (status.phase == DirectPhase.CONNECTED) homeText("Internet access verified", "دسترسی به اینترنت تأیید شد")

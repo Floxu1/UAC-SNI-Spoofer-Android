@@ -11,6 +11,7 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import android.os.SystemClock
 import com.uacspoofer.mobile.mci.DomesticDirect
 
@@ -27,14 +28,90 @@ internal object PowSocksConnectOnly {
     private val running = AtomicBoolean(false)
     private val connectTimeoutMs = AtomicInteger(UPSTREAM_TIMEOUT_MS)
     private val liveSockets = ConcurrentHashMap.newKeySet<Socket>()
-    // QoS counters isolated to PoW relay only.
-    private val activeStreams = AtomicInteger(0)
-
-    // Level C: passive quality signal — measured on user traffic, costs zero extra radio.
     private const val PASSIVE_WINDOW = 12
-    private val passiveLatencies = ArrayDeque<Long>()
-    @Volatile private var lastActivityAt = 0L
-    private val passiveFailures = AtomicInteger(0)
+    private const val ACTIVITY_UPDATE_MS = 250L
+    @Volatile private var relayStats = RelayStats()
+
+    private class RelayStats(val elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime) {
+        private class Sample(val measuredAtMs: Long, val latencyMs: Long)
+
+        val activeStreams = AtomicInteger(0)
+        val payloadBytes = AtomicLong(0L)
+        val sampleEpoch = AtomicInteger(0)
+        private val lastActivityMs = AtomicLong(-1L)
+        private val samples = ArrayDeque<Sample>()
+
+        fun recordPayload(bytes: Int) {
+            payloadBytes.addAndGet(bytes.toLong())
+            val now = elapsedRealtimeMs()
+            val last = lastActivityMs.get()
+            if (last < 0L || now - last >= ACTIVITY_UPDATE_MS) lastActivityMs.compareAndSet(last, now)
+        }
+
+        fun msSinceLastActivity(): Long {
+            val last = lastActivityMs.get()
+            return if (last < 0L) Long.MAX_VALUE else elapsedRealtimeMs() - last
+        }
+
+        fun recordLatency(startedAtMs: Long, epoch: Int) {
+            val now = elapsedRealtimeMs()
+            val ms = (now - startedAtMs).coerceAtLeast(1L)
+            if (ms > 60_000L) return
+            synchronized(samples) {
+                if (epoch != sampleEpoch.get()) return
+                if (samples.size >= PASSIVE_WINDOW) samples.removeFirst()
+                samples.addLast(Sample(now, ms))
+            }
+        }
+
+        fun takeLatencies(): List<Long> = synchronized(samples) {
+            val cutoff = elapsedRealtimeMs() - PowQualityPolicy.PASSIVE_SAMPLE_MAX_AGE_MS
+            samples.mapNotNull { if (it.measuredAtMs >= cutoff) it.latencyMs else null }
+                .also { samples.clear() }
+        }
+
+        fun discardLatencies() = synchronized(samples) {
+            sampleEpoch.incrementAndGet()
+            samples.clear()
+        }
+    }
+
+    /** Observes the SOCKS framing without delaying or changing the forwarded bytes. */
+    private class ConnectReply {
+        private var position = 0
+        private var replyLength = 4
+        private var needsDomainLength = false
+        private var successful = true
+
+        fun payloadSize(data: ByteArray, size: Int): Int {
+            if (!successful) return 0
+            var consumed = 0
+            while (position < replyLength && consumed < size) {
+                val value = data[consumed].toInt() and 0xff
+                when (position) {
+                    0 -> successful = value == 5
+                    1, 2 -> successful = value == 0
+                    3 -> when (value) {
+                        1 -> replyLength = 10
+                        3 -> {
+                            replyLength = 5
+                            needsDomainLength = true
+                        }
+                        4 -> replyLength = 22
+                        else -> successful = false
+                    }
+                    4 -> if (needsDomainLength) {
+                        successful = value > 0
+                        replyLength = 7 + value
+                    }
+                }
+                if (!successful) return 0
+                consumed++
+                position++
+            }
+            return size - consumed
+        }
+    }
 
     @Volatile
     private var server: ServerSocket? = null
@@ -194,12 +271,6 @@ internal object PowSocksConnectOnly {
         return address
     }
 
-    /** Warm the .ir direct-route cache (phone network DNS; never through Psiphon or WARP). */
-    fun prefetchDomestic(host: String): Boolean =
-        isDomesticHost(host) && runCatching { resolveDomestic(host) }.isSuccess
-
-
-
     /** hev mapdns answers in 100.64.0.0/10; Tor uses 198.18.0.0/15 locally. Not real destinations. */
     private fun isHevFakeIp(ip: InetAddress): Boolean {
         val b = ip.address
@@ -292,7 +363,7 @@ internal object PowSocksConnectOnly {
     }
 
     @Synchronized
-    fun start(listenPort: Int, targetPort: Int): Boolean {
+    fun start(listenPort: Int, targetPort: Int, elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime): Boolean {
         stopLocked()
         if (listenPort <= 0 || targetPort <= 0) return false
         upstreamPort = targetPort
@@ -310,6 +381,8 @@ internal object PowSocksConnectOnly {
         }
         server = socket
         running.set(true)
+        val stats = RelayStats(elapsedRealtimeMs)
+        relayStats = stats
         val thread = Thread({
             while (running.get()) {
                 val client = try {
@@ -319,8 +392,8 @@ internal object PowSocksConnectOnly {
                     continue
                 }
                 // Level C: prioritize accept burst with higher priority thread for first bytes
-                val prio = if (activeStreams.get() < 24) Thread.NORM_PRIORITY else Thread.MIN_PRIORITY
-                Thread({ handle(client) }, "uac-pow-socks-relay").apply {
+                val prio = if (stats.activeStreams.get() < 24) Thread.NORM_PRIORITY else Thread.MIN_PRIORITY
+                Thread({ handle(client, stats) }, "uac-pow-socks-relay").apply {
                     isDaemon = true
                     priority = prio
                     start()
@@ -361,48 +434,26 @@ internal object PowSocksConnectOnly {
         runCatching { Thread.sleep(maxWaitMs.coerceIn(200L, 1500L)) }
     }
 
-    /** Passive, radio-free latency samples taken from real user traffic. */
-    fun recentLatencies(): List<Long> = synchronized(passiveLatencies) {
-        passiveLatencies.toList()
-    }
+    /** Consume fresh latency measurements once so they cannot strike again. */
+    fun takeRecentLatencies(): List<Long> = relayStats.takeLatencies()
 
     /** Elapsed ms since the last relayed byte, or Long.MAX_VALUE when never active. */
-    fun msSinceLastActivity(): Long {
-        val at = lastActivityAt
-        return if (at <= 0L) Long.MAX_VALUE else SystemClock.elapsedRealtime() - at
-    }
+    fun msSinceLastActivity(): Long = relayStats.msSinceLastActivity()
 
-    fun activeStreamCount(): Int = activeStreams.get()
+    fun activeStreamCount(): Int = relayStats.activeStreams.get()
 
-    /** Called when an upstream connect fails — mirrors a failed quality probe. */
-    fun recordPassiveFailure() {
-        if (passiveFailures.incrementAndGet() > 4) {
-            passiveFailures.set(4)
-        }
-    }
-
-    private fun recordPassiveLatency(ms: Long) {
-        if (ms <= 0L || ms > 60_000L) {
-            recordPassiveFailure()
-            return
-        }
-        passiveFailures.set(0)
-        lastActivityAt = SystemClock.elapsedRealtime()
-        synchronized(passiveLatencies) {
-            if (passiveLatencies.size >= PASSIVE_WINDOW) passiveLatencies.removeFirst()
-            passiveLatencies.addLast(ms)
-        }
-    }
-
-    private fun forgetPassiveSamples() {
-        synchronized(passiveLatencies) { passiveLatencies.clear() }
-    }
+    fun relayedPayloadBytes(): Long = relayStats.payloadBytes.get()
 
     /** Drops samples taken while the tunnel was busy, so they are never judged. */
-    fun discardPassiveSamples() = forgetPassiveSamples()
+    fun discardPassiveSamples() = relayStats.discardLatencies()
+
+    fun activeUpstreamPort(): Int = upstreamPort
 
     fun setUpstreamPort(port: Int) {
-        if (port > 0) upstreamPort = port
+        if (port > 0 && port != upstreamPort) {
+            upstreamPort = port
+            discardPassiveSamples()
+        }
     }
 
     private fun stopLocked() {
@@ -418,15 +469,13 @@ internal object PowSocksConnectOnly {
         }
         liveSockets.clear()
         domesticDns.clear()
-        activeStreams.set(0)
-        forgetPassiveSamples()
+        relayStats = RelayStats()
     }
 
-    private fun handle(client: Socket) {
+    private fun handle(client: Socket, stats: RelayStats) {
         var upstream: Socket? = null
         track(client)
-        activeStreams.incrementAndGet()
-        val started = SystemClock.elapsedRealtime()
+        stats.activeStreams.incrementAndGet()
         try {
             val timeout = connectTimeoutMs.get()
             client.tcpNoDelay = true
@@ -438,12 +487,13 @@ internal object PowSocksConnectOnly {
             output.write(byteArrayOf(0x05, 0x00))
             output.flush()
             val request = readRequest(input)
-            requestDomain(request)?.let { PowDnsWarm.note(it.first) }
             if ((request[1].toInt() and 0xff) != CMD_CONNECT) {
                 output.write(COMMAND_NOT_SUPPORTED)
                 output.flush()
                 return
             }
+            val startedAtMs = stats.elapsedRealtimeMs()
+            val epoch = stats.sampleEpoch.get()
             if (trafficPaused) {
                 val bypass = connectPausedDirect(request)
                 if (bypass != null) {
@@ -455,7 +505,7 @@ internal object PowSocksConnectOnly {
                     spliceWithQos(
                         client, bypass, input, output,
                         bypass.getInputStream(), bypass.getOutputStream(),
-                        started, measure = false,
+                        startedAtMs,
                     )
                     return
                 }
@@ -466,6 +516,7 @@ internal object PowSocksConnectOnly {
                 output.flush()
                 return
             }
+            requestDomain(request)?.let { PowDnsWarm.note(it.first) }
             val domestic = connectDomestic(request)
             if (domestic != null) {
                 upstream = domestic
@@ -480,8 +531,7 @@ internal object PowSocksConnectOnly {
                     output,
                     domestic.getInputStream(),
                     domestic.getOutputStream(),
-                    started,
-                    measure = false,
+                    startedAtMs,
                 )
                 return
             }
@@ -494,7 +544,9 @@ internal object PowSocksConnectOnly {
                 pickedOut.write(request)
                 client.soTimeout = 0
                 picked.soTimeout = 0
-                spliceWithQos(client, picked, input, output, pickedIn, pickedOut, started)
+                // Secondary traffic contributes to load, but quality verification measures the primary.
+                val sampleEpoch = epoch.takeIf { picked.port == upstreamPort }
+                spliceWithQos(client, picked, input, output, pickedIn, pickedOut, startedAtMs, stats, sampleEpoch)
                 return
             }
             val remote = Socket()
@@ -517,13 +569,10 @@ internal object PowSocksConnectOnly {
             upOut.write(request)
             client.soTimeout = 0
             remote.soTimeout = 0
-            spliceWithQos(client, remote, input, output, upIn, upOut, started)
+            spliceWithQos(client, remote, input, output, upIn, upOut, startedAtMs, stats, epoch)
         } catch (_: Throwable) {
-            recordPassiveFailure()
         } finally {
-            // Every exit path (normal end, early return, failure) releases the
-            // stream exactly once; the count used to only grow.
-            activeStreams.updateAndGet { if (it > 0) it - 1 else 0 }
+            stats.activeStreams.decrementAndGet()
             untrack(upstream)
             untrack(client)
             runCatching { upstream?.close() }
@@ -566,15 +615,19 @@ internal object PowSocksConnectOnly {
         clientOut: OutputStream,
         upIn: InputStream,
         upOut: OutputStream,
-        startedMs: Long,
-        measure: Boolean = true,
+        startedAtMs: Long,
+        stats: RelayStats? = null,
+        epoch: Int? = null,
     ) {
         val upload = Thread({
             runCatching {
                 val buf = ByteArray(16 * 1024)
                 var n: Int
                 while (clientIn.read(buf).also { n = it } >= 0) {
-                    upOut.write(buf, 0, n); upOut.flush()
+                    if (n == 0) continue
+                    upOut.write(buf, 0, n)
+                    upOut.flush()
+                    stats?.recordPayload(n)
                 }
             }
             runCatching { upstream.shutdownOutput() }
@@ -583,14 +636,23 @@ internal object PowSocksConnectOnly {
         upload.start()
         runCatching {
             val buf = ByteArray(16 * 1024)
+            val reply = if (stats != null) ConnectReply() else null
             var n: Int
             var firstByteRecorded = false
             while (upIn.read(buf).also { n = it } >= 0) {
-                if (!firstByteRecorded) {
-                    firstByteRecorded = true
-                    if (measure) recordPassiveLatency(SystemClock.elapsedRealtime() - startedMs)
+                if (n == 0) continue
+                clientOut.write(buf, 0, n)
+                clientOut.flush()
+                if (stats != null && reply != null) {
+                    val payload = reply.payloadSize(buf, n)
+                    if (payload > 0) {
+                        stats.recordPayload(payload)
+                        if (!firstByteRecorded && epoch != null) {
+                            firstByteRecorded = true
+                            stats.recordLatency(startedAtMs, epoch)
+                        }
+                    }
                 }
-                clientOut.write(buf, 0, n); clientOut.flush()
             }
         }
         runCatching { client.shutdownOutput() }

@@ -28,6 +28,8 @@ open class PowPsiphonService : Service() {
 
     @Volatile private var callback: Messenger? = null
     @Volatile private var configJson = "{}"
+    @Volatile private var manualDiagnostics = false
+    @Volatile private var frontDomains = emptyMap<String, String>()
     @Volatile private var tunnel: PsiphonTunnel? = null
 
     override fun attachBaseContext(newBase: Context) {
@@ -94,28 +96,18 @@ open class PowPsiphonService : Service() {
     }
 
     private fun readServerEntries(): String = runCatching {
-        val raw = assets.open(PowPsiphonIpc.ASSET_SERVER_ENTRIES).bufferedReader().use { it.readText().trim() }
-        if (!meekOnReachableFronts()) return@runCatching raw
-        // Akamai fronts are reset on this carrier. Cloudflare and Fastly are the
-        // fronts whose TLS still completes, so the direct meek attempt uses only
-        // those server entries.
-        val kept = raw.lineSequence()
-            .filter { line -> "636c6f7564666c617265" in line || "666173746c79" in line }
-            .joinToString("\n")
-        if (kept.isBlank()) raw else kept
+        val raw = if (javaClass == PowPsiphonService::class.java || this is PowPsiphonSidecarService) {
+            PowServerCatalog.current(this)
+        } else assets.open(PowPsiphonIpc.ASSET_SERVER_ENTRIES).bufferedReader().use { it.readText().trim() }
+        val config = JSONObject(configJson)
+        manualDiagnostics = config.optBoolean("DisableTactics")
+        val selected = PowPsiphonEntries.select(raw, config)
+        frontDomains = if (manualDiagnostics && config.optJSONArray("LimitTunnelProtocols")?.optString(0)?.startsWith("FRONTED-") == true)
+            PowPsiphonEntries.frontDomains(selected) else emptyMap()
+        val count = if (selected.isEmpty()) 0 else selected.count { it == '\n' } + 1
+        host.onDiagnosticMessage("Bootstrap: $count supplied entries")
+        selected
     }.getOrDefault("")
-
-    private fun meekOnReachableFronts(): Boolean {
-        val protocols = runCatching {
-            JSONObject(configJson).optJSONArray("LimitTunnelProtocols")
-        }.getOrNull() ?: return false
-        if (protocols.length() == 0) return false
-        for (index in 0 until protocols.length()) {
-            val name = protocols.optString(index)
-            if (!name.startsWith("FRONTED-MEEK")) return false
-        }
-        return true
-    }
 
     private fun emit(what: Int, extras: Bundle? = null, arg1: Int = 0) {
         val target = callback ?: return
@@ -190,7 +182,18 @@ open class PowPsiphonService : Service() {
         }
 
         override fun onDiagnosticMessage(message: String?) {
-            val text = message.orEmpty()
+            val raw = message.orEmpty()
+            val text = if (!manualDiagnostics || raw.startsWith("Bootstrap:")) raw else {
+                val kind = raw.substringBefore(':')
+                if (kind !in setOf("ActiveTunnel", "ConnectingServer", "Tunnels", "CandidateServers", "EstablishTunnelTimeout")) return
+                val data = runCatching { JSONObject(raw.substringAfter(':')) }.getOrNull() ?: return
+                val safe = JSONObject()
+                for (field in listOf("diagnosticID", "protocol", "region", "count", "candidateNumber")) {
+                    if (data.has(field)) safe.put(field, data.get(field))
+                }
+                frontDomains[data.optString("diagnosticID")]?.let { safe.put("entryFrontDomain", it) }
+                "$kind: $safe"
+            }
             if (text.isBlank()) return
             emit(
                 PowPsiphonIpc.MSG_DIAGNOSTIC,

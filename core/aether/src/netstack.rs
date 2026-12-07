@@ -9,12 +9,19 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+#[cfg(feature = "pow")]
+use futures::{
+    future::{abortable, AbortHandle, Abortable, BoxFuture},
+    stream::{FuturesUnordered, StreamExt},
+    FutureExt,
+};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Checksum, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv6Address};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use std::sync::Arc;
 
 use crate::error::{AetherError, Result};
 use crate::ffi;
@@ -64,6 +71,10 @@ fn new_tcp_socket(rx: usize, tx: usize) -> tcp::Socket<'static> {
 
 const MAX_INGEST_PER_TICK: usize = 512;
 const MAX_RECV_CHUNKS: usize = 128;
+#[cfg(feature = "pow")]
+const MAX_COMMANDS_PER_TICK: usize = 8;
+#[cfg(feature = "pow")]
+const MAX_APP_MESSAGES_PER_TICK: usize = 64;
 const BACKPRESSURE_RETRY: std::time::Duration = std::time::Duration::from_millis(2);
 const DROP_REPORT_STEP: usize = 512;
 const HOLD_REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -76,6 +87,7 @@ pub struct StackDevice {
     rx: VecDeque<Vec<u8>>,
     tx: VecDeque<Vec<u8>>,
     mtu: usize,
+    ipv4_tcp_mtu: Option<usize>,
 }
 
 impl StackDevice {
@@ -84,12 +96,13 @@ impl StackDevice {
             rx: VecDeque::new(),
             tx: VecDeque::new(),
             mtu,
+            ipv4_tcp_mtu: None,
         }
     }
 }
 
 pub struct StackRxToken(Vec<u8>);
-pub struct StackTxToken<'a>(&'a mut VecDeque<Vec<u8>>);
+pub struct StackTxToken<'a>(&'a mut VecDeque<Vec<u8>>, Option<usize>);
 
 impl RxToken for StackRxToken {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
@@ -101,8 +114,15 @@ impl<'a> TxToken for StackTxToken<'a> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
         let mut buf = vec![0u8; len];
         let r = f(&mut buf);
+        clamp_session_mss(&mut buf, self.1);
         self.0.push_back(buf);
         r
+    }
+}
+
+fn clamp_session_mss(packet: &mut [u8], mtu: Option<usize>) {
+    if let Some(mtu) = mtu {
+        if packet.first().is_some_and(|b| b >> 4 == 4) { crate::tun::clamp_tcp_mss(packet, mtu); }
     }
 }
 
@@ -111,12 +131,13 @@ impl Device for StackDevice {
     type TxToken<'a> = StackTxToken<'a>;
 
     fn receive(&mut self, _t: Instant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        let pkt = self.rx.pop_front()?;
-        Some((StackRxToken(pkt), StackTxToken(&mut self.tx)))
+        let mut pkt = self.rx.pop_front()?;
+        clamp_session_mss(&mut pkt, self.ipv4_tcp_mtu);
+        Some((StackRxToken(pkt), StackTxToken(&mut self.tx, self.ipv4_tcp_mtu)))
     }
 
     fn transmit(&mut self, _t: Instant) -> Option<Self::TxToken<'_>> {
-        Some(StackTxToken(&mut self.tx))
+        Some(StackTxToken(&mut self.tx, self.ipv4_tcp_mtu))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -160,7 +181,37 @@ pub struct AcceptedTcp {
     pub conn: TcpConn,
 }
 
+struct UploadBudget {
+    flow: Arc<Semaphore>,
+    session: Arc<Semaphore>,
+}
+
+pub struct UploadChunk {
+    bytes: bytes::Bytes,
+    offset: usize,
+    _flow: OwnedSemaphorePermit,
+    _session: OwnedSemaphorePermit,
+}
+
+impl UploadBudget {
+    async fn send(&self, id: usize, data: Vec<u8>, channel: &mpsc::Sender<DataIn>) -> Result<()> {
+        // SOCKS normally supplies 16 KiB. Other callers can submit a longer HTTP head.
+        let mut data = bytes::Bytes::from(data);
+        while !data.is_empty() {
+            let bytes = data.split_to(data.len().min(64 * 1024));
+            let n = bytes.len() as u32;
+            let flow = self.flow.clone().acquire_many_owned(n).await.map_err(|_| AetherError::Cancelled)?;
+            let session = self.session.clone().acquire_many_owned(n).await.map_err(|_| AetherError::Cancelled)?;
+            channel.send(DataIn::Budgeted(id, UploadChunk {
+                bytes, offset: 0, _flow: flow, _session: session,
+            })).await.map_err(|_| AetherError::Cancelled)?;
+        }
+        Ok(())
+    }
+}
+
 pub enum DataIn {
+    Budgeted(usize, UploadChunk),
     Tcp(usize, Vec<u8>),
     TcpClose(usize),
     Udp(usize, SocketAddr, Vec<u8>),
@@ -168,6 +219,7 @@ pub enum DataIn {
 }
 
 pub struct TcpConn {
+    budget: Option<UploadBudget>,
     pub id: usize,
     pub from_stack: mpsc::Receiver<Vec<u8>>,
     data_in: mpsc::Sender<DataIn>,
@@ -175,6 +227,7 @@ pub struct TcpConn {
 
 impl TcpConn {
     pub async fn send(&self, data: Vec<u8>) -> Result<()> {
+        if let Some(budget) = &self.budget { return budget.send(self.id, data, &self.data_in).await; }
         self.data_in
             .send(DataIn::Tcp(self.id, data))
             .await
@@ -188,6 +241,7 @@ impl TcpConn {
     pub fn into_split(self) -> (TcpSender, mpsc::Receiver<Vec<u8>>) {
         (
             TcpSender {
+                budget: self.budget,
                 id: self.id,
                 data_in: self.data_in,
             },
@@ -197,12 +251,14 @@ impl TcpConn {
 }
 
 pub struct TcpSender {
+    budget: Option<UploadBudget>,
     id: usize,
     data_in: mpsc::Sender<DataIn>,
 }
 
 impl TcpSender {
     pub async fn send(&self, data: Vec<u8>) -> Result<()> {
+        if let Some(budget) = &self.budget { return budget.send(self.id, data, &self.data_in).await; }
         self.data_in
             .send(DataIn::Tcp(self.id, data))
             .await
@@ -315,6 +371,7 @@ impl StackHandle {
 }
 
 struct TcpState {
+    queued: VecDeque<UploadChunk>,
     handle: SocketHandle,
     to_app: mpsc::Sender<Vec<u8>>,
     from_stack_rx: Option<mpsc::Receiver<Vec<u8>>>,
@@ -329,7 +386,49 @@ struct UdpState {
     to_app: mpsc::Sender<(SocketAddr, Vec<u8>)>,
 }
 
+#[cfg(feature = "pow")]
+#[derive(Default)]
+struct DownloadWait {
+    pending: FuturesUnordered<Abortable<BoxFuture<'static, usize>>>,
+    waiting: HashMap<usize, AbortHandle>,
+}
+
+#[cfg(feature = "pow")]
+impl DownloadWait {
+    fn watch<T: Send + 'static>(&mut self, id: usize, sender: &mpsc::Sender<T>) {
+        self.waiting.entry(id).or_insert_with(|| {
+            let sender = sender.clone();
+            let (wait, abort) = abortable(async move {
+                // The stack is the only sender. Return capacity before it drains the socket.
+                drop(sender.reserve_owned().await);
+                id
+            }.boxed());
+            self.pending.push(wait);
+            abort
+        });
+    }
+
+    fn cancel(&mut self, id: usize) {
+        if let Some(abort) = self.waiting.remove(&id) {
+            abort.abort();
+        }
+    }
+
+    async fn ready(&mut self) {
+        while let Some(ready) = self.pending.next().await {
+            if let Ok(id) = ready {
+                self.waiting.remove(&id);
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
 pub struct NetStack {
+    upload_budget: Option<Arc<Semaphore>>,
+    #[cfg(feature = "pow")]
+    download_wait: DownloadWait,
     iface: Interface,
     device: StackDevice,
     sockets: SocketSet<'static>,
@@ -447,7 +546,19 @@ pub fn spawn(
     inbound_rx: mpsc::Receiver<Vec<u8>>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
 ) -> Result<StackHandle> {
+    spawn_with_ipv4_mtu(ipv4, ipv6, mtu, inbound_rx, outbound_tx, None)
+}
+
+pub fn spawn_with_ipv4_mtu(
+    ipv4: &str,
+    ipv6: &str,
+    mtu: usize,
+    inbound_rx: mpsc::Receiver<Vec<u8>>,
+    outbound_tx: mpsc::Sender<Vec<u8>>,
+    verified_mtu: Option<usize>,
+) -> Result<StackHandle> {
     let mut device = StackDevice::new(mtu);
+    device.ipv4_tcp_mtu = verified_mtu.filter(|size| *size < mtu);
 
     let config = Config::new(HardwareAddress::Ip);
     let mut iface = Interface::new(config, &mut device, Instant::now());
@@ -460,6 +571,9 @@ pub fn spawn(
     let (data_in_tx, data_in_rx) = mpsc::channel(app_queue());
 
     let stack = NetStack {
+        upload_budget: Some(Arc::new(Semaphore::new(2 * 1024 * 1024))),
+        #[cfg(feature = "pow")]
+        download_wait: DownloadWait::default(),
         iface,
         device,
         sockets: SocketSet::new(Vec::new()),
@@ -498,8 +612,26 @@ async fn run(
     let mut held_events: u64 = 0;
     let mut held_peak: usize = 0;
     let mut last_hold_report = std::time::Instant::now();
+    let mut socket_ids = Vec::new();
 
     loop {
+        #[cfg(feature = "pow")]
+        {
+            // The ingress arm is biased for packet throughput. Give app work a bounded
+            // turn before each ingress batch even when that arm is always ready.
+            for _ in 0..MAX_COMMANDS_PER_TICK {
+                match cmd_rx.try_recv() {
+                    Ok(cmd) => handle_cmd(&mut s, cmd),
+                    Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::error::TryRecvError::Empty) => break,
+                }
+            }
+            for _ in 0..MAX_APP_MESSAGES_PER_TICK {
+                let Ok(data) = data_in_rx.try_recv() else { break };
+                handle_data(&mut s, data);
+            }
+        }
+
         let now = Instant::now();
         let poll_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.iface.poll(now, &mut s.device, &mut s.sockets);
@@ -508,8 +640,8 @@ async fn run(
             s.device.rx.clear();
             s.device.tx.clear();
         }
-        let tcp_busy = service_tcp(&mut s);
-        let udp_busy = service_udp(&mut s);
+        let tcp_busy = service_tcp(&mut s, &mut socket_ids);
+        let udp_busy = service_udp(&mut s, &mut socket_ids);
         let flush = flush_tx(&mut s, &outbound_tx, tx_hold_cap());
         tx_total = tx_total.saturating_add(flush.sent);
         let dropped = flush.dropped;
@@ -552,7 +684,7 @@ async fn run(
             }
         }
 
-        let delay = if tcp_busy || udp_busy {
+        let delay = if !cfg!(feature = "pow") && (tcp_busy || udp_busy) {
             Some(BACKPRESSURE_RETRY)
         } else {
             let polled = s
@@ -567,8 +699,15 @@ async fn run(
             }
         };
 
+        #[cfg(feature = "pow")]
+        let download_ready = s.download_wait.ready();
+        #[cfg(not(feature = "pow"))]
+        let download_ready = std::future::pending::<()>();
+
         tokio::select! {
             biased;
+
+            _ = download_ready => {}
 
             maybe = inbound_rx.recv() => {
                 match maybe {
@@ -617,6 +756,7 @@ async fn run(
                                             to_app: to_app_tx,
                                             from_stack_rx: Some(to_app_rx),
                                             connect_resp: None, // not from open_tcp
+                                            queued: VecDeque::new(),
                                             pending: Vec::new(),
                                             established: false,
                                             half_closed: false,
@@ -678,6 +818,7 @@ async fn run(
             maybe = data_in_rx.recv() => {
                 if let Some(d) = maybe {
                     handle_data(&mut s, d);
+                    #[cfg(not(feature = "pow"))]
                     while let Ok(d2) = data_in_rx.try_recv() {
                         handle_data(&mut s, d2);
                     }
@@ -723,6 +864,7 @@ fn handle_cmd(s: &mut NetStack, cmd: Cmd) {
                     to_app: to_app_tx,
                     from_stack_rx: Some(to_app_rx),
                     connect_resp: Some(resp),
+                    queued: VecDeque::new(),
                     pending: Vec::new(),
                     established: false,
                     half_closed: false,
@@ -780,6 +922,9 @@ fn handle_cmd(s: &mut NetStack, cmd: Cmd) {
 
 fn handle_data(s: &mut NetStack, d: DataIn) {
     match d {
+        DataIn::Budgeted(id, chunk) => {
+            if let Some(st) = s.tcp_conns.get_mut(&id) { st.queued.push_back(chunk); }
+        }
         DataIn::Tcp(id, data) => {
             if let Some(st) = s.tcp_conns.get_mut(&id) {
                 st.pending.extend_from_slice(&data);
@@ -798,42 +943,49 @@ fn handle_data(s: &mut NetStack, d: DataIn) {
         }
         DataIn::UdpClose(id) => {
             if let Some(st) = s.udp_conns.remove(&id) {
+                #[cfg(feature = "pow")]
+                s.download_wait.cancel(id);
                 s.sockets.remove(st.handle);
             }
         }
     }
 }
 
-fn service_tcp(s: &mut NetStack) -> bool {
+fn service_tcp(s: &mut NetStack, ids: &mut Vec<usize>) -> bool {
     let mut backpressured = false;
-    let ids: Vec<usize> = s.tcp_conns.keys().copied().collect();
+    ids.clear();
+    ids.extend(s.tcp_conns.keys().copied());
 
-    for id in ids {
+    for &id in &*ids {
         let handle = match s.tcp_conns.get(&id) {
             Some(st) => st.handle,
             None => continue,
         };
 
         let state = s.sockets.get_mut::<tcp::Socket>(handle).state();
-        let data_in_tx = s.data_in_tx.clone();
-
         if !s.tcp_conns[&id].established && state == tcp::State::Established {
             if let Some(st) = s.tcp_conns.get_mut(&id) {
                 st.established = true;
                 if let (Some(resp), Some(rx)) = (st.connect_resp.take(), st.from_stack_rx.take()) {
                     // This is from open_tcp() — send via oneshot
                     let conn = TcpConn {
+                        budget: s.upload_budget.as_ref().map(|session| UploadBudget {
+                            flow: Arc::new(Semaphore::new(256 * 1024)), session: session.clone(),
+                        }),
                         id,
                         from_stack: rx,
-                        data_in: data_in_tx.clone(),
+                        data_in: s.data_in_tx.clone(),
                     };
                     let _ = resp.send(Ok(conn));
                 } else if let Some(rx) = st.from_stack_rx.take() {
                     // This is from transparent accept — send via accept channel
                     let conn = TcpConn {
+                        budget: s.upload_budget.as_ref().map(|session| UploadBudget {
+                            flow: Arc::new(Semaphore::new(256 * 1024)), session: session.clone(),
+                        }),
                         id,
                         from_stack: rx,
-                        data_in: data_in_tx.clone(),
+                        data_in: s.data_in_tx.clone(),
                     };
 
                     // Get the remote/local endpoint from the socket
@@ -868,6 +1020,8 @@ fn service_tcp(s: &mut NetStack) -> bool {
             }
             s.sockets.remove(handle);
             s.tcp_conns.remove(&id);
+            #[cfg(feature = "pow")]
+            s.download_wait.cancel(id);
             continue;
         }
 
@@ -875,6 +1029,12 @@ fn service_tcp(s: &mut NetStack) -> bool {
             let socket = s.sockets.get_mut::<tcp::Socket>(handle);
             if socket.can_send() {
                 let st = s.tcp_conns.get_mut(&id).unwrap();
+                while let Some(chunk) = st.queued.front_mut() {
+                    let sent = socket.send_slice(&chunk.bytes[chunk.offset..]).unwrap_or(0);
+                    chunk.offset += sent;
+                    if chunk.offset < chunk.bytes.len() { break; }
+                    st.queued.pop_front();
+                }
                 if !st.pending.is_empty() {
                     let sent = socket.send_slice(&st.pending).unwrap_or(0);
                     if sent > 0 {
@@ -885,21 +1045,28 @@ fn service_tcp(s: &mut NetStack) -> bool {
         }
 
         {
-            let pending_empty = s.tcp_conns[&id].pending.is_empty();
+            let st = &s.tcp_conns[&id];
+            let pending_empty = st.pending.is_empty() && st.queued.is_empty();
             let half = s.tcp_conns[&id].half_closed;
             if half && pending_empty {
                 s.sockets.get_mut::<tcp::Socket>(handle).close();
             }
         }
 
-        let to_app = s.tcp_conns[&id].to_app.clone();
-        let mut app_gone = false;
+        let to_app = &s.tcp_conns[&id].to_app;
+        let mut app_gone = cfg!(feature = "pow") && to_app.is_closed();
         let mut delivered = 0;
 
-        while delivered < MAX_RECV_CHUNKS {
+        while !app_gone && delivered < MAX_RECV_CHUNKS {
+            let socket = s.sockets.get_mut::<tcp::Socket>(handle);
+            if cfg!(feature = "pow") && !socket.can_recv() {
+                break;
+            }
             let permit = match to_app.try_reserve() {
                 Ok(permit) => permit,
                 Err(mpsc::error::TrySendError::Full(())) => {
+                    #[cfg(feature = "pow")]
+                    s.download_wait.watch(id, to_app);
                     backpressured = true;
                     break;
                 }
@@ -909,7 +1076,6 @@ fn service_tcp(s: &mut NetStack) -> bool {
                 }
             };
 
-            let socket = s.sockets.get_mut::<tcp::Socket>(handle);
             if !socket.can_recv() {
                 break;
             }
@@ -928,13 +1094,24 @@ fn service_tcp(s: &mut NetStack) -> bool {
             s.sockets.get_mut::<tcp::Socket>(handle).close();
         }
 
-        let st_state = s.sockets.get_mut::<tcp::Socket>(handle).state();
-        if matches!(st_state, tcp::State::CloseWait) {
-            s.sockets.get_mut::<tcp::Socket>(handle).close();
+        let socket = s.sockets.get_mut::<tcp::Socket>(handle);
+        let st_state = socket.state();
+        if matches!(st_state, tcp::State::CloseWait) && s.tcp_conns[&id].queued.is_empty() {
+            socket.close();
         }
         if matches!(st_state, tcp::State::Closed) && s.tcp_conns[&id].established {
+            #[cfg(feature = "pow")]
+            if !app_gone && socket.can_recv() {
+                // Acknowledging our FIN can close TCP while the app still has bytes to read.
+                let state = s.tcp_conns.get_mut(&id).unwrap();
+                state.queued.clear();
+                state.pending.clear();
+                continue;
+            }
             s.sockets.remove(handle);
             s.tcp_conns.remove(&id);
+            #[cfg(feature = "pow")]
+            s.download_wait.cancel(id);
         }
     }
 
@@ -973,35 +1150,43 @@ fn parse_tcp_syn(pkt: &[u8]) -> Option<(IpAddr, u16, IpAddr, u16)> {
     Some((dst_ip, dst_port, src_ip, src_port))
 }
 
-fn service_udp(s: &mut NetStack) -> bool {
+fn service_udp(s: &mut NetStack, ids: &mut Vec<usize>) -> bool {
     let mut backpressured = false;
-    let ids: Vec<usize> = s.udp_conns.keys().copied().collect();
+    ids.clear();
+    ids.extend(s.udp_conns.keys().copied());
 
-    for id in ids {
+    for &id in &*ids {
         let handle = match s.udp_conns.get(&id) {
             Some(st) => st.handle,
             None => continue,
         };
 
-        let to_app = s.udp_conns[&id].to_app.clone();
+        let to_app = &s.udp_conns[&id].to_app;
         if to_app.is_closed() {
             s.udp_conns.remove(&id);
+            #[cfg(feature = "pow")]
+            s.download_wait.cancel(id);
             s.sockets.remove(handle);
             continue;
         }
         let mut delivered = 0;
 
         while delivered < MAX_RECV_CHUNKS {
+            let socket = s.sockets.get_mut::<udp::Socket>(handle);
+            if cfg!(feature = "pow") && !socket.can_recv() {
+                break;
+            }
             let permit = match to_app.try_reserve() {
                 Ok(permit) => permit,
                 Err(mpsc::error::TrySendError::Full(())) => {
+                    #[cfg(feature = "pow")]
+                    s.download_wait.watch(id, to_app);
                     backpressured = true;
                     break;
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => break,
             };
 
-            let socket = s.sockets.get_mut::<udp::Socket>(handle);
             if !socket.can_recv() {
                 break;
             }
@@ -1066,6 +1251,35 @@ mod tests {
     use super::*;
     use std::time::Duration as StdDuration;
 
+    #[tokio::test]
+    async fn upload_waits_for_both_budgets_and_releases_on_cancel_or_drop() {
+        let session = Arc::new(Semaphore::new(8));
+        let flow = Arc::new(Semaphore::new(6));
+        let budget = UploadBudget { flow: flow.clone(), session: session.clone() };
+        let (tx, mut rx) = mpsc::channel(8);
+        budget.send(1, vec![1; 6], &tx).await.unwrap();
+        let first = rx.recv().await.unwrap();
+        assert_eq!(flow.available_permits(), 0);
+        let second = UploadBudget { flow: Arc::new(Semaphore::new(6)), session: session.clone() };
+        {
+            let blocked = second.send(2, vec![2; 3], &tx);
+            tokio::pin!(blocked);
+            assert!(tokio::time::timeout(StdDuration::from_millis(10), &mut blocked).await.is_err());
+        }
+        assert_eq!(second.flow.available_permits(), 6);
+        assert_eq!(session.available_permits(), 2);
+        drop(first);
+        budget.send(1, vec![3; 4], &tx).await.unwrap();
+        match rx.recv().await.unwrap() {
+            DataIn::Budgeted(1, chunk) => assert_eq!(&chunk.bytes[..], &[3; 4]),
+            _ => panic!("unexpected upload message"),
+        }
+        drop(rx);
+        assert!(budget.send(1, vec![4; 6], &tx).await.is_err());
+        assert_eq!(flow.available_permits(), 6);
+        assert_eq!(session.available_permits(), 8);
+    }
+
     fn udp_ip_packet(payload_len: usize) -> Vec<u8> {
         let total = 20 + 8 + payload_len;
         let mut pkt = vec![0u8; total];
@@ -1081,6 +1295,82 @@ mod tests {
         let udp_len = (8 + payload_len) as u16;
         pkt[24..26].copy_from_slice(&udp_len.to_be_bytes());
         pkt
+    }
+
+    #[cfg(feature = "pow")]
+    #[tokio::test]
+    async fn a_queued_command_is_processed_before_the_inbound_batch() {
+        let (inbound_tx, inbound_rx) = mpsc::channel(64);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let stack = spawn("198.18.0.1", "", 1400, inbound_rx, outbound_tx).unwrap();
+        let (resp, response) = oneshot::channel();
+        stack.cmd_tx.try_send(Cmd::OpenUdp { resp }).unwrap();
+        for _ in 0..64 {
+            let mut packet = udp_ip_packet(8);
+            packet[22..24].copy_from_slice(&49152u16.to_be_bytes());
+            inbound_tx.try_send(packet).unwrap();
+        }
+
+        let mut connection = response.await.unwrap().unwrap();
+        let (_, payload) = tokio::time::timeout(StdDuration::from_millis(100), connection.from_stack.recv())
+            .await
+            .expect("the pending command should open the socket before the inbound batch")
+            .unwrap();
+        assert_eq!(payload, [0; 8]);
+    }
+
+    #[cfg(feature = "pow")]
+    #[tokio::test]
+    async fn a_udp_consumer_freeing_space_wakes_the_stack() {
+        use futures::task::{waker, ArcWake};
+        use std::{future::Future, sync::atomic::{AtomicBool, Ordering}, task::Context};
+
+        struct Wake(AtomicBool);
+        impl ArcWake for Wake {
+            fn wake_by_ref(wake: &Arc<Self>) {
+                wake.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let mut device = StackDevice::new(1400);
+        let mut iface = Interface::new(Config::new(HardwareAddress::Ip), &mut device, Instant::now());
+        apply_addrs(&mut iface, Some((Ipv4Addr::new(198, 18, 0, 1), 24)), None);
+        let (_cmd_tx, cmd_rx) = mpsc::channel(1);
+        let (data_in_tx, data_in_rx) = mpsc::channel(1);
+        let (_inbound_tx, inbound_rx) = mpsc::channel(1);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(1);
+        let mut stack = NetStack {
+            upload_budget: None,
+            download_wait: DownloadWait::default(),
+            iface,
+            device,
+            sockets: SocketSet::new(Vec::new()),
+            tcp_conns: HashMap::new(),
+            udp_conns: HashMap::new(),
+            next_id: 0,
+            next_port: 9999,
+            data_in_tx,
+            accept_tx: None,
+        };
+        let (resp, _response) = oneshot::channel();
+        handle_cmd(&mut stack, Cmd::OpenUdp { resp });
+        let (to_app, mut from_stack) = mpsc::channel(1);
+        to_app.try_send(("10.0.0.9:5555".parse().unwrap(), vec![1])).unwrap();
+        stack.udp_conns.get_mut(&0).unwrap().to_app = to_app;
+        stack.device.rx.push_back(udp_ip_packet(8));
+
+        let stack = run(stack, cmd_rx, data_in_rx, inbound_rx, outbound_tx);
+        tokio::pin!(stack);
+        let wake = Arc::new(Wake(AtomicBool::new(false)));
+        let waker = waker(wake.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(stack.as_mut().poll(&mut cx).is_pending());
+        wake.0.store(false, Ordering::Relaxed);
+
+        assert_eq!(from_stack.try_recv().unwrap().1, [1]);
+        assert!(wake.0.load(Ordering::Relaxed), "queue capacity should wake the stack immediately");
+        assert!(stack.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(from_stack.try_recv().unwrap().1, [0; 8]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1157,6 +1447,17 @@ mod tests {
         ack: u32,
         flags: u8,
     ) -> Vec<u8> {
+        build_tcp_with_payload(src, dst, seq, ack, flags, &[])
+    }
+
+    fn build_tcp_with_payload(
+        src: (Ipv4Addr, u16),
+        dst: (Ipv4Addr, u16),
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
         let mut tcp = vec![0u8; 20];
         tcp[0..2].copy_from_slice(&src.1.to_be_bytes());
         tcp[2..4].copy_from_slice(&dst.1.to_be_bytes());
@@ -1165,6 +1466,7 @@ mod tests {
         tcp[12] = 5 << 4;
         tcp[13] = flags;
         tcp[14..16].copy_from_slice(&64240u16.to_be_bytes());
+        tcp.extend_from_slice(payload);
 
         let mut pseudo = Vec::new();
         pseudo.extend_from_slice(&src.0.octets());
@@ -1189,6 +1491,70 @@ mod tests {
 
         ip.extend_from_slice(&tcp);
         ip
+    }
+
+    #[cfg(feature = "pow")]
+    #[tokio::test]
+    async fn tcp_queues_final_payload_for_the_app_after_the_peer_acks_our_fin() {
+        let local = Ipv4Addr::new(198, 18, 0, 1);
+        let remote = (Ipv4Addr::new(198, 18, 0, 2), 80);
+        let mut device = StackDevice::new(1400);
+        let mut iface = Interface::new(Config::new(HardwareAddress::Ip), &mut device, Instant::now());
+        apply_addrs(&mut iface, Some((local, 24)), None);
+        let mut stack = NetStack {
+            upload_budget: None,
+            download_wait: DownloadWait::default(),
+            iface,
+            device,
+            sockets: SocketSet::new(Vec::new()),
+            tcp_conns: HashMap::new(),
+            udp_conns: HashMap::new(),
+            next_id: 0,
+            next_port: 49152,
+            data_in_tx: mpsc::channel(1).0,
+            accept_tx: None,
+        };
+        let (resp, response) = oneshot::channel();
+        handle_cmd(&mut stack, Cmd::OpenTcp { dst: remote.into(), resp });
+        let (to_app, from_stack) = mpsc::channel(1);
+        let state = stack.tcp_conns.get_mut(&0).unwrap();
+        state.to_app = to_app;
+        state.from_stack_rx = Some(from_stack);
+
+        let mut ids = Vec::new();
+        let mut tick = |stack: &mut NetStack| {
+            stack.iface.poll(Instant::now(), &mut stack.device, &mut stack.sockets);
+            service_tcp(stack, &mut ids);
+        };
+        tick(&mut stack);
+        let syn = parse_tcp(&stack.device.tx.pop_front().unwrap()).unwrap();
+        let client = (local, syn.src_port);
+        let ack = syn.seq.wrapping_add(1);
+        stack.device.rx.push_back(build_tcp(remote, client, 5000, ack, 0x12));
+        tick(&mut stack);
+        let mut connection = response.await.unwrap().unwrap();
+        stack.device.tx.clear();
+
+        stack.device.rx.push_back(build_tcp_with_payload(remote, client, 5001, ack, 0x18, b"first"));
+        tick(&mut stack);
+        assert_eq!(connection.from_stack.len(), 1);
+
+        stack.device.rx.push_back(build_tcp_with_payload(remote, client, 5006, ack, 0x19, b"final"));
+        tick(&mut stack);
+        tick(&mut stack);
+        let fin = stack.device.tx.iter().filter_map(|packet| parse_tcp(packet)).find(|seg| seg.flags & 1 != 0).unwrap();
+        stack.device.rx.push_back(build_tcp(remote, client, 5012, fin.seq.wrapping_add(1), 0x10));
+        tick(&mut stack);
+
+        assert_eq!(connection.from_stack.try_recv().unwrap(), b"first");
+        {
+            let ready = stack.download_wait.ready();
+            tokio::pin!(ready);
+            let _ = futures::poll!(&mut ready);
+        }
+        tick(&mut stack);
+        assert_eq!(connection.from_stack.try_recv().expect("TCP must deliver bytes buffered at close"), b"final");
+        assert_eq!(connection.from_stack.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1272,6 +1638,9 @@ mod tests {
             addrs.push(IpCidr::new(IpAddress::v4(198, 18, 0, 1), 24)).unwrap();
         });
         let mut stack = NetStack {
+            upload_budget: None,
+            #[cfg(feature = "pow")]
+            download_wait: DownloadWait::default(),
             iface,
             device,
             sockets: SocketSet::new(Vec::new()),
@@ -1301,6 +1670,9 @@ mod tests {
     async fn flush_tx_holds_then_drops_past_cap_instead_of_blocking() {
         let (outbound_tx, outbound_rx) = mpsc::channel::<Vec<u8>>(2);
         let mut stack = NetStack {
+            upload_budget: None,
+            #[cfg(feature = "pow")]
+            download_wait: DownloadWait::default(),
             iface: {
                 let mut device = StackDevice::new(1400);
                 let config = Config::new(HardwareAddress::Ip);
@@ -1345,4 +1717,42 @@ mod tests {
         assert!(flush.closed, "a closed tunnel is reported");
         assert!(stack.device.tx.is_empty(), "and its queue is released");
     }
+    #[tokio::test]
+    async fn a_blocked_upload_does_not_consume_another_flows_budget() {
+        let session = Arc::new(Semaphore::new(128 * 1024));
+        let first = Arc::new(UploadBudget { flow: Arc::new(Semaphore::new(64 * 1024)), session: session.clone() });
+        let second = UploadBudget { flow: Arc::new(Semaphore::new(64 * 1024)), session: session.clone() };
+        let (tx, mut rx) = mpsc::channel(8);
+        first.send(1, vec![1; 64 * 1024], &tx).await.unwrap();
+        let held = rx.recv().await.unwrap();
+        let writer = {
+            let budget = first.clone(); let tx = tx.clone();
+            tokio::spawn(async move { budget.send(1, vec![2; 64 * 1024], &tx).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!writer.is_finished());
+        tokio::time::timeout(std::time::Duration::from_secs(1),
+            second.send(2, vec![3; 32], &tx)).await.unwrap().unwrap();
+        assert!(matches!(rx.recv().await, Some(DataIn::Budgeted(2, _))));
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), writer).await.unwrap().unwrap().unwrap();
+        drop(rx.recv().await);
+        assert_eq!(session.available_permits(), 128 * 1024);
+    }
+
+    #[tokio::test]
+    async fn cancelled_uploads_return_session_and_flow_permits() {
+        let session = Arc::new(Semaphore::new(64 * 1024));
+        let flow = Arc::new(Semaphore::new(64 * 1024));
+        let budget = UploadBudget { flow: flow.clone(), session: session.clone() };
+        let (tx, rx) = mpsc::channel(1);
+        budget.send(1, vec![0; 64 * 1024], &tx).await.unwrap();
+        let writer = tokio::spawn(async move { budget.send(1, vec![0; 64 * 1024], &tx).await });
+        tokio::task::yield_now().await;
+        writer.abort(); let _ = writer.await;
+        drop(rx);
+        assert_eq!(session.available_permits(), 64 * 1024);
+        assert_eq!(flow.available_permits(), 64 * 1024);
+    }
+
 }

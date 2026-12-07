@@ -14,10 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Name warm-up for the PoW TUN path.
@@ -28,10 +27,7 @@ import kotlinx.coroutines.sync.withPermit
  * pays the server's resolver miss on top of the channel round trip. One light
  * pass after connect sends CONNECT host:443 for popular names and the user's
  * own top names, and closes as soon as the server answers - no TLS, no data.
- * .ir names are resolved locally into the relay's direct-route cache instead.
- *
- * Battery: one pass per connect; retunes only re-run after a long gap; Power
- * Save trims the pass to the user's top few names.
+ * Direct-route names are left to the relay's on-demand resolver.
  */
 internal object PowDnsWarm {
     val POPULAR: List<String> = listOf(
@@ -57,7 +53,7 @@ internal object PowDnsWarm {
     private const val PREFS = "uac_pow_dns_warm"
     private const val KEY_TOP = "top_hosts"
     private const val CONNECT_TIMEOUT_MS = 3_000
-    private const val PARALLEL = 6
+    private const val PARALLEL = 2
     private const val START_DELAY_MS = 2_500L
     const val REFRESH_OPTIMIZED_MS = 30 * 60_000L
     const val REFRESH_FULL_MS = 10 * 60_000L
@@ -144,56 +140,53 @@ internal object PowDnsWarm {
         )
     }
 
+    @Synchronized
     fun kick(
         scope: CoroutineScope,
         context: Context,
         socksPort: Int,
         optimized: Boolean,
-        powerSave: Boolean,
-        force: Boolean,
         exitLabel: String = "Psiphon",
+        canWarm: () -> Boolean,
     ) {
-        if (socksPort <= 0) return
+        if (socksPort <= 0 || isWarming()) return
         val now = SystemClock.elapsedRealtime()
         val gap = if (optimized) REFRESH_OPTIMIZED_MS else REFRESH_FULL_MS
-        if (!force && lastPassAt > 0L && now - lastPassAt < gap) {
-            AppLogRepository.debug(
-                LogSource.POW,
-                "DNS warm: skipped (last pass ${(now - lastPassAt) / 60_000L} min ago)",
-            )
-            return
-        }
+        if (lastPassAt > 0L && now - lastPassAt < gap) return
         val appContext = context.applicationContext
-        job?.cancel()
         job = scope.launch(Dispatchers.IO) {
             delay(START_DELAY_MS)
-            lastPassAt = SystemClock.elapsedRealtime()
+            if (!canWarm()) return@launch
             val saved = learned(appContext)
-            val learnedHosts = saved.keys.toList()
-            val hosts = plan(learnedHosts, optimized, powerSave)
-            val (domestic, remote) = hosts.partition(PowSocksConnectOnly::isDomesticHost)
+            val hosts = plan(saved.keys.toList(), optimized, powerSave = false)
+                .filterNot(PowSocksConnectOnly::isDomesticHost)
+            if (hosts.isEmpty() || !canWarm()) return@launch
+            lastPassAt = SystemClock.elapsedRealtime()
             val started = SystemClock.elapsedRealtime()
-            val localOk = domestic.count { PowSocksConnectOnly.prefetchDomestic(it) }
-            val gate = Semaphore(PARALLEL)
-            val results = remote.map { host ->
-                async { gate.withPermit { connectOnly(socksPort, host) } }
-            }.awaitAll()
-            val ok = results.count { it }
-            val learnedUsed = hosts.count { it in saved }
+            var attempted = 0
+            var ok = 0
+            for (batch in hosts.chunked(PARALLEL)) {
+                if (!canWarm()) break
+                attempted += batch.size
+                ok += coroutineScope {
+                    batch.map { host ->
+                        async { canWarm() && !PowSocksConnectOnly.isDomesticHost(host) && connectOnly(socksPort, host) }
+                    }.awaitAll().count { it }
+                }
+            }
             AppLogRepository.info(
                 LogSource.POW,
-                "DNS warm: $ok/${remote.size} names primed at the $exitLabel exit" +
-                    (if (domestic.isNotEmpty()) ", $localOk/${domestic.size} .ir resolved locally" else "") +
-                    " in ${SystemClock.elapsedRealtime() - started}ms " +
-                    "(learned $learnedUsed, popular ${hosts.size - learnedUsed}" +
-                    (if (powerSave) ", power save" else "") + ")",
+                "DNS warm: $ok/$attempted names primed at the $exitLabel exit " +
+                    "in ${SystemClock.elapsedRealtime() - started}ms",
             )
         }
     }
 
+    fun isWarming(): Boolean = job?.isCompleted == false
+
+    @Synchronized
     fun cancel() {
         job?.cancel()
-        job = null
     }
 
     fun resetSchedule() {
@@ -227,8 +220,18 @@ internal object PowDnsWarm {
             request[6 + name.size] = 0xBB.toByte()
             output.write(request)
             output.flush()
-            val head = readExact(input, 2)
-            head[1] == 0x00.toByte()
+            val head = readExact(input, 4)
+            if (head[0] != 0x05.toByte() || head[1] != 0x00.toByte() || head[2] != 0x00.toByte()) {
+                return@use false
+            }
+            val trailingBytes = when (head[3].toInt() and 0xff) {
+                0x01 -> 6
+                0x04 -> 18
+                0x03 -> (readExact(input, 1)[0].toInt() and 0xff) + 2
+                else -> return@use false
+            }
+            readExact(input, trailingBytes)
+            true
         }
     }.getOrDefault(false)
 

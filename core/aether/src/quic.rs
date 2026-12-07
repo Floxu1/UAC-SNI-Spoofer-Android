@@ -826,8 +826,8 @@ fn poll_h3(
                         break;
                     }
                     capsules.push(&body[..n]);
+                    drain_capsules(capsules, addr_tx)?;
                 }
-                drain_capsules(capsules, addr_tx);
             }
 
             Ok((stream_id, h3::Event::Finished)) if diagnostic_peer.is_some() && stream_id == req_stream => {
@@ -846,7 +846,7 @@ fn poll_h3(
     Ok(connect_ip_ok)
 }
 
-fn drain_capsules(capsules: &mut CapsuleParser, addr_tx: &Option<mpsc::Sender<AssignedAddr>>) {
+fn drain_capsules(capsules: &mut CapsuleParser, addr_tx: &Option<mpsc::Sender<AssignedAddr>>) -> Result<()> {
     loop {
         match capsules.next() {
             Ok(Some(masque::Capsule::AddressAssign(addrs))) => {
@@ -867,12 +867,10 @@ fn drain_capsules(capsules: &mut CapsuleParser, addr_tx: &Option<mpsc::Sender<As
             }
             Ok(Some(_)) => {}
             Ok(None) => break,
-            Err(e) => {
-                log::trace!("capsule parse: {e}");
-                break;
-            }
+            Err(e) => return Err(e),
         }
     }
+    Ok(())
 }
 
 fn bytes_to_ip(version: u8, bytes: &[u8]) -> Option<IpAddr> {

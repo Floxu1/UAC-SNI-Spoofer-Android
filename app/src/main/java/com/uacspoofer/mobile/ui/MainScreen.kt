@@ -7,7 +7,12 @@
 
 package com.uacspoofer.mobile.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -121,6 +126,8 @@ import com.uacspoofer.mobile.update.UpdateCheckResult
 import com.uacspoofer.mobile.update.UpdateUiState
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -179,6 +186,7 @@ fun MainScreen(
     var homeConfigLatencies by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     var updateDialogVisible by remember { mutableStateOf(false) }
+    var awaitingDownloadPermission by remember { mutableStateOf<AppRelease?>(null) }
     var backPromptVisible by remember { mutableStateOf(false) }
     var backPromptConnected by remember { mutableStateOf(false) }
 
@@ -212,22 +220,46 @@ fun MainScreen(
             drawerScope.launch { performUpdateCheck() }
         }
     }
-    val beginUpdate: (AppRelease) -> Unit = { release ->
+    fun downloadUpdate(release: AppRelease) {
         if (updateState !is UpdateUiState.Downloading) {
             drawerScope.launch {
                 updateDialogVisible = true
                 updateState = UpdateUiState.Downloading(release, 0)
                 updateState = try {
-                    updateManager.downloadAndInstall(release) { progress ->
+                    val apkUri = updateManager.downloadUpdate(release) { progress ->
                         updateState = UpdateUiState.Downloading(release, progress)
                     }
                     UpdateUiState.Ready(
                         release,
-                        "Download finished. Tap the download notification to install.",
+                        apkUri,
+                        "The APK was saved to Downloads. Tap Install to continue.",
                     )
-                } catch (error: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
                     UpdateUiState.Error(error.message ?: "The update could not be downloaded", release)
                 }
+            }
+        }
+    }
+    val downloadPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val release = awaitingDownloadPermission
+        awaitingDownloadPermission = null
+        if (release != null) {
+            if (granted) downloadUpdate(release)
+            else updateState = UpdateUiState.Error("Allow storage access to save the APK in Downloads.", release)
+        }
+    }
+    val beginUpdate: (AppRelease) -> Unit = { release ->
+        if (awaitingDownloadPermission == null && updateState !is UpdateUiState.Downloading) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            ) {
+                awaitingDownloadPermission = release
+                updateDialogVisible = true
+                downloadPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+                downloadUpdate(release)
             }
         }
     }
@@ -385,7 +417,12 @@ fun MainScreen(
                     if (it == DrawerDestination.DIRECT_SETTINGS && selectedDestination != DrawerDestination.DIRECT_SETTINGS) {
                         directSettingsBack = if (selectedDestination == DrawerDestination.SETTINGS) DrawerDestination.SETTINGS else DrawerDestination.HOME
                     }
-                    selectedDestination = it
+                    if (it == DrawerDestination.CONFIGS && engineMode.isDirect) {
+                        selectedDestination = DrawerDestination.HOME
+                        homePowCountriesVisible = true
+                    } else {
+                        selectedDestination = it
+                    }
                     closeDrawer()
                 },
                 onLanguageSelected = { language ->
@@ -421,6 +458,7 @@ fun MainScreen(
                         onSwitchProfile = onSwitchProfile,
                     )
                 }
+                DrawerDestination.SNI_SCANNER -> SniScannerScreen(engineMode, onMenuClick = openDrawer)
                 DrawerDestination.SNI_MAKER -> SniMakerScreen(
                     onMenuClick = openDrawer,
                     controller = sniMakerController,
@@ -488,14 +526,12 @@ fun MainScreen(
                             ConnectionState.ERROR -> onConnect
                         },
                         onMenuClick = openDrawer,
-                        showProfileSelector = !engineMode.isDirect || directOptionsUnlocked,
+                        showProfileSelector = true,
                         onConfigClick = {
                             when {
                                 engineMode.isTor -> homeTorCountriesVisible = true
                                 engineMode.isPow -> homePowCountriesVisible = true
-                                engineMode.isDirect -> {
-                                    if (directOptionsUnlocked) homePowCountriesVisible = true
-                                }
+                                engineMode.isDirect -> homePowCountriesVisible = true
                                 else -> {
                                     val latestLibrary = profileStore.snapshot()
                                     homeConfigsLibrary = latestLibrary
@@ -613,11 +649,14 @@ fun MainScreen(
             val directStore = remember(context) { DirectEngineStore.get(context) }
             val directSettings by directStore.settings.collectAsStateWithLifecycle()
             val directStatus by com.uacspoofer.mobile.engine.direct.DirectStatusStore.status.collectAsStateWithLifecycle()
-            val directExitActive = directStatus.usingWireGuard &&
-                directStatus.exitCountryCode.equals(directSettings.exitCountryCode, ignoreCase = true)
+            val directExitActive = if (directSettings.openRung) {
+                directStatus.openRung && (directSettings.openRungCountry.isEmpty() ||
+                    directStatus.exitCountryCode.equals(directSettings.openRungCountry, ignoreCase = true))
+            } else directStatus.usingWireGuard &&
+                directStatus.exitCountryCode.equals(directSettings.requestedCountry, ignoreCase = true)
             HomePowCountryDialog(
-                visible = homePowCountriesVisible && (engineMode.isPow || (engineMode.isDirect && directOptionsUnlocked)),
-                selectedCode = if (engineMode.isDirect) directSettings.exitCountryCode else powSettings.exitCountryCode,
+                visible = homePowCountriesVisible && (engineMode.isPow || engineMode.isDirect),
+                selectedCode = if (engineMode.isDirect) directSettings.requestedCountry else powSettings.exitCountryCode,
                 connected = state == ConnectionState.CONNECTED && (!engineMode.isDirect || directExitActive),
                 onSelect = { code ->
                     if (engineMode.isDirect) {
@@ -631,7 +670,9 @@ fun MainScreen(
                     }
                     homePowCountriesVisible = false
                 },
-                onManage = if (engineMode.isDirect) null else {
+                onManage = if (engineMode.isDirect) {
+                    { homePowCountriesVisible = false; selectedDestination = DrawerDestination.DIRECT_SETTINGS }
+                } else {
                     {
                         homePowCountriesVisible = false
                         selectedDestination = DrawerDestination.CONFIGS
@@ -639,11 +680,19 @@ fun MainScreen(
                 },
                 onDismissRequest = { homePowCountriesVisible = false },
                 direct = engineMode.isDirect,
+                directProvider = directSettings.exitProvider,
+                openRung = engineMode.isDirect && directSettings.openRung,
             )
             if (updateDialogVisible) {
                 AppUpdateDialog(
                     state = updateState,
                     onUpdate = beginUpdate,
+                    onInstall = { ready ->
+                        runCatching { updateManager.openInstaller(ready.apkUri) }
+                            .onFailure {
+                                updateState = ready.copy(message = "The installer could not open this APK. Open it from Downloads.")
+                            }
+                    },
                     onDismiss = { updateDialogVisible = false },
                 )
             }
@@ -1071,16 +1120,19 @@ private fun SelectedProfileRow(
             PowRegions.name(powSettings.exitCountryCode, nameLocale)
         }
         engineMode.isDirect -> when {
+            directSettings.openRung -> if (directSettings.openRungCountry.isEmpty()) {
+                homeText("OpenDirect · Automatic", "OpenDirect · خودکار")
+            } else PowRegions.name(directSettings.openRungCountry, nameLocale)
             !directSettings.wireGuardOverDirect -> homeText("Direct", "مستقیم")
-            directSettings.exitCountryCode.isEmpty() -> homeText("Automatic", "خودکار")
-            else -> PowRegions.name(directSettings.exitCountryCode, nameLocale)
+            directSettings.requestedCountry.isEmpty() -> homeText("Automatic", "خودکار")
+            else -> PowRegions.name(directSettings.requestedCountry, nameLocale)
         }
         else -> profile.name
     }
     val selectionKey = when {
         engineMode.isTor -> "tor:${torSettings.exitCountryCode}"
         engineMode.isPow -> "pow:${powSettings.exitCountryCode}"
-        engineMode.isDirect -> "direct:${directSettings.wireGuardOverDirect}:${directSettings.exitCountryCode}"
+        engineMode.isDirect -> "direct:${directSettings.openRung}:${directSettings.wireGuardOverDirect}:${directSettings.requestedCountry}"
         else -> profile.id
     }
     val interactionSource = remember { MutableInteractionSource() }

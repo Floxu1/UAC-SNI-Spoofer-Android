@@ -10,6 +10,7 @@ package com.uacspoofer.mobile.core
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.uacspoofer.mobile.engine.direct.DirectExitProvider
 import com.uacspoofer.mobile.engine.direct.DirectEngineStore
 import com.uacspoofer.mobile.settings.NetworkGuardStore
 import com.uacspoofer.mobile.vpn.UacVpnService
@@ -50,9 +51,23 @@ object VpnController {
     }
 
     fun selectDirectExit(context: Context, countryCode: String) {
+        updateDirectExit(context) { current ->
+            if (current.openRung) current.copy(openRungCountry = countryCode) else when (current.exitProvider) {
+                DirectExitProvider.RISEUP -> current.copy(riseupCountry = countryCode)
+                DirectExitProvider.VPN_GATE -> current.copy(gateCountry = countryCode)
+                DirectExitProvider.PSIPHON -> current.copy(exitCountryCode = countryCode)
+                DirectExitProvider.AUTOMATIC -> current
+            }
+        }
+    }
+
+    fun selectDirectProvider(context: Context, provider: DirectExitProvider) =
+        updateDirectExit(context) { it.copy(exitProvider = provider, wireGuardOverDirect = true) }
+
+    private fun updateDirectExit(context: Context, change: (com.uacspoofer.mobile.engine.direct.DirectEngineSettings) -> com.uacspoofer.mobile.engine.direct.DirectEngineSettings) {
         val store = DirectEngineStore.get(context)
         val current = store.snapshot()
-        val next = current.copy(wireGuardOverDirect = true, exitCountryCode = countryCode).validated()
+        val next = change(current).validated()
         if (next == current) return
         store.save(next)
         val state = ConnectionStateStore.state.value

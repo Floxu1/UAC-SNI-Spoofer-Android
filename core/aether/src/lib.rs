@@ -17,6 +17,7 @@ mod exitip;
 pub(crate) mod ffi;
 mod fragment;
 mod h2_receive;
+mod h2_transport;
 mod h3_carrier;
 mod lastconn;
 mod masque;
@@ -27,6 +28,8 @@ mod oob;
 #[cfg(windows)]
 mod oob_schannel;
 pub mod platform;
+#[cfg(feature = "pow-diagnostics")]
+mod pow_diagnostics;
 mod prober;
 mod quic;
 mod relay;
@@ -67,7 +70,7 @@ pub use platform::{set_socket_protector, SocketProtector};
 pub mod direct_support {
     pub use crate::app::{
         apply_runtime_options, certificate_retry_peers, establish_wg, join_outcome, load_clean_h2,
-        load_or_provision_masque, load_or_provision_warp, masque_config_path, open_scan_carrier,
+        load_or_provision_masque, load_or_provision_warp, masque_config_path, open_scan_carrier_cached,
         remember_clean_h2, unique_scan_peers, warp_config_path, ForwarderGuard, INNER_MTU,
     };
     pub use crate::config::load_verified_masque_read_only;
@@ -79,5 +82,8 @@ pub mod direct_support {
     pub use crate::masque_h2::{connect_tcp, use_extended_connect, CarrierStartupStage, CarrierStartupTrace};
     pub use crate::prober::{direct_range_peers, masque_scan_peers, MASQUE_SEEDS};
     pub use crate::quic::MAX_DATAGRAM_SIZE;
-    pub use crate::socks::serve;
+    pub use crate::tls::CarrierVerifier;
+    pub use crate::netstack::spawn as spawn_exit_stack;
+    pub use crate::socks::{serve, serve_with_policy};
+    pub use crate::wireguard::DIRECT_IDLE;
 }

@@ -20,6 +20,7 @@ import com.uacspoofer.mobile.engine.EngineMode
 import com.uacspoofer.mobile.engine.EngineModeChangeResult
 import com.uacspoofer.mobile.engine.EngineModeStore
 import com.uacspoofer.mobile.engine.canChangeEngineMode
+import com.uacspoofer.mobile.engine.direct.DirectExitProvider
 import com.uacspoofer.mobile.engine.direct.DirectEngineSettings
 import com.uacspoofer.mobile.engine.direct.DirectEngineStore
 import com.uacspoofer.mobile.engine.direct.DirectScanMode
@@ -911,8 +912,19 @@ object SettingsBackup {
             DirectScanMode.fromStored(null, legacy)
         }
         return DirectEngineSettings(
+            exitProvider = if (bag.has("${p}exitProvider")) DirectExitProvider.stored(bag.choice(
+                "${p}exitProvider", current.exitProvider.id, d.exitProvider.id, DirectExitProvider.entries.map { it.id }.toSet()))
+            else if (bag.has("${p}exitCountryCode")) DirectExitProvider.stored(null,
+                bag.country("${p}exitCountryCode", "", PowRegions::normalize)) else current.exitProvider,
+            gateCountry = bag.country("${p}gateCountry", current.gateCountry, PowRegions::normalize),
+            riseupCountry = bag.country("${p}riseupCountry", current.riseupCountry, PowRegions::normalize),
+            gateCacheHours = bag.num("${p}gateCacheHours", current.gateCacheHours, d.gateCacheHours) { it in listOf(1, 6, 24) },
             wireGuardOverDirect = current.wireGuardOverDirect,
+            openRung = current.openRung,
+            openRungCountry = bag.country("${p}openRungCountry", current.openRungCountry, PowRegions::normalize),
             scanMode = scanMode,
+            strictDns = bag.bool("${p}strictDns", current.strictDns),
+            learnRoutes = bag.bool("${p}learnRoutes", current.learnRoutes),
             autoSelectDns = bag.bool("${p}autoSelectDns", current.autoSelectDns),
             exitCountryCode = bag.country("${p}exitCountryCode", current.exitCountryCode, PowRegions::normalize),
             fragmentEnabled = bag.bool("${p}fragmentEnabled", current.fragmentEnabled),
@@ -1060,7 +1072,14 @@ object SettingsBackup {
         settings.putTyped("${p}adaptiveClientHello", "bool", value.adaptiveClientHello)
         settings.putTyped("${p}wireGuardOverDirect", "bool", value.wireGuardOverDirect)
         settings.putTyped("${p}scanMode", "string", value.scanMode.id)
+        settings.putTyped("${p}strictDns", "bool", value.strictDns)
+        settings.putTyped("${p}learnRoutes", "bool", value.learnRoutes)
         settings.putTyped("${p}autoSelectDns", "bool", value.autoSelectDns)
+        settings.putTyped("${p}exitProvider", "string", value.exitProvider.id)
+        settings.putTyped("${p}gateCountry", "string", value.gateCountry)
+        settings.putTyped("${p}openRungCountry", "string", value.openRungCountry)
+        settings.putTyped("${p}riseupCountry", "string", value.riseupCountry)
+        settings.putTyped("${p}gateCacheHours", "int", value.gateCacheHours)
         settings.putTyped("${p}exitCountryCode", "string", value.exitCountryCode)
         settings.putTyped("${p}fragmentEnabled", "bool", value.fragmentEnabled)
         settings.putTyped("${p}variant", "string", value.variant)
@@ -1174,8 +1193,8 @@ object SettingsBackup {
         "${TOR}bridge_refresh", "${TOR}bridge_refresh_url", "${TOR}logcat_mirror",
         "${TOR}dual_guards", "${TOR}throughput_scoring", "${TOR}big_buffers", "${TOR}fast_relays",
         "${TOR}multi_circuit", "${TOR}slow_circuit_swap", "${TOR}tun_mtu",
-        "${DIRECT}adaptiveClientHello", "${DIRECT}wireGuardOverDirect", "${DIRECT}exitCountryCode",
-        "${DIRECT}scanMode", "${DIRECT}scanRangesByLatency", "${DIRECT}autoSelectDns",
+        "${DIRECT}adaptiveClientHello", "${DIRECT}wireGuardOverDirect", "${DIRECT}exitCountryCode", "${DIRECT}exitProvider", "${DIRECT}riseupCountry", "${DIRECT}gateCountry", "${DIRECT}gateCacheHours", "${DIRECT}openRungCountry",
+        "${DIRECT}strictDns", "${DIRECT}learnRoutes", "${DIRECT}scanMode", "${DIRECT}scanRangesByLatency", "${DIRECT}autoSelectDns",
         "${DIRECT}fragmentEnabled",
         "${DIRECT}variant", "${DIRECT}helloLengths", "${DIRECT}helloDelays", "${DIRECT}helloMaxSplit",
         "${DIRECT}secondStageEnabled", "${DIRECT}secondLengths", "${DIRECT}secondDelays",

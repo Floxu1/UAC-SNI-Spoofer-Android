@@ -89,7 +89,7 @@ internal object OobKeyFetch {
         }
     }
 
-    fun tryFetch(identityFile: File): Boolean = synchronized(fetchLock) {
+    fun tryFetch(identityFile: File, directService: VpnService? = null): Boolean = synchronized(fetchLock) {
         note("Key: java-oob lane starting (SslSocket + MSG_OOB, desktop keyfetch-net parity)")
         val ips = resolveIps()
         note("Key: java-oob target IPs ${ips.joinToString(", ")}")
@@ -102,6 +102,7 @@ internal object OobKeyFetch {
         note("Key: java-oob MASQUE cred ready")
         var fails = 0
         for (method in METHODS) {
+            if (Thread.currentThread().isInterrupted) return false
             // Skip separate probe handshake — register on first OOB connection.
             var ip = ips.first()
             note("Key: java-oob ${method.name} registering via $ip (no separate probe)")
@@ -110,7 +111,7 @@ internal object OobKeyFetch {
             val serial = UUID.randomUUID().toString().replace("-", "").take(16)
             val regBody =
                 """{"key":"$wg","install_id":"","fcm_token":"","tos":"$tos","model":"PC","serial_number":"$serial","os_version":"","key_type":"curve25519","tunnel_type":"wireguard","locale":"en_US"}"""
-            val r1 = http(ip, method, "POST", API, regBody, null)
+            val r1 = http(ip, method, "POST", API, regBody, null, directService)
             val c1 = r1.code
             if (c1 == 429) {
                 note("Key: java-oob ${method.name} register=429 (rate limited); stopping")
@@ -138,10 +139,10 @@ internal object OobKeyFetch {
             val j = j0
             val patchBody =
                 """{"key":"${masque.spkiB64}","key_type":"secp256r1","tunnel_type":"masque"}"""
-            val r2 = http(ip, method, "PATCH", "$API/$id", patchBody, token)
+            val r2 = http(ip, method, "PATCH", "$API/$id", patchBody, token, directService)
             if (r2.code != 200) {
                 note("Key: java-oob ${method.name} register=200 MASQUE=${r2.code} KEY=NO; cleaning up")
-                runCatching { http(ip, method, "DELETE", "$API/$id", null, token) }
+                runCatching { http(ip, method, "DELETE", "$API/$id", null, token, directService) }
                 Thread.sleep(900)
                 continue
             }
@@ -152,7 +153,7 @@ internal object OobKeyFetch {
                 .orEmpty()
             if (peerPub.isBlank()) {
                 note("Key: java-oob ${method.name} missing peer public key")
-                runCatching { http(ip, method, "DELETE", "$API/$id", null, token) }
+                runCatching { http(ip, method, "DELETE", "$API/$id", null, token, directService) }
                 continue
             }
             val ipv4 = j.optJSONObject("config")?.optJSONObject("interface")
@@ -221,8 +222,9 @@ internal object OobKeyFetch {
         path: String,
         body: String?,
         token: String?,
+        directService: VpnService?,
     ): HttpResult {
-        fun once(): HttpResult = openSsl(ip, method).use { session ->
+        fun once(): HttpResult = openSsl(ip, method, directService).use { session ->
             val ssl = session.ssl
             ssl.startHandshake()
             val bodyBytes = body?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
@@ -288,7 +290,7 @@ internal object OobKeyFetch {
         return ms.toString(StandardCharsets.UTF_8.name())
     }
 
-    private fun openSsl(ip: String, method: Method): OobSession {
+    private fun openSsl(ip: String, method: Method, directService: VpnService? = null): OobSession {
         // Conscrypt writes ClientHello to the FD and bypasses getOutputStream().
         // Local bridge forces the hello through our pump so MSG_OOB can run
         // (desktop keyfetch-net / SslStream-over-socket parity).
@@ -297,7 +299,7 @@ internal object OobKeyFetch {
         val remote = Socket()
         remote.tcpNoDelay = true
         remote.soTimeout = 8_000
-        val vpn = vpnService
+        val vpn = directService ?: vpnService
         if (vpn != null) {
             if (!SocketProtectGate.isEnabled(vpn)) {
                 note("Key: java-oob protect skipped (socket_protect_enabled=false)")
@@ -315,11 +317,12 @@ internal object OobKeyFetch {
         local.tcpNoDelay = true
         local.soTimeout = 8_000
         val ctx = SSLContext.getInstance("TLSv1.2")
-        ctx.init(null, arrayOf(TrustAll), SecureRandom())
+        ctx.init(null, if (directService != null) null else arrayOf(TrustAll), SecureRandom())
         val factory: SSLSocketFactory = ctx.socketFactory
         val ssl = factory.createSocket(local, HOST, 443, true) as SSLSocket
         ssl.enabledProtocols = arrayOf("TLSv1.2")
         val params = ssl.sslParameters
+        if (directService != null) params.endpointIdentificationAlgorithm = "HTTPS"
         params.serverNames = listOf(SNIHostName(HOST))
         // Match C#: no ALPN. Do NOT call setApplicationProtocols - API 29+ only.
         ssl.sslParameters = params

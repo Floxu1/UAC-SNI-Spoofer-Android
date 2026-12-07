@@ -14,7 +14,15 @@ import android.content.ComponentName
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +35,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +45,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -187,13 +197,57 @@ internal fun SettingsScreen(
     onTorSettingsClick: () -> Unit,
     onDirectSettingsClick: () -> Unit = {},
 ) {
+    var domainsOpen by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val end = if (LocalHomePersian.current) -1 else 1
+    BackHandler(enabled = domainsOpen) { domainsOpen = false }
+
+    AnimatedContent(
+        targetState = domainsOpen,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = {
+            val direction = if (targetState) end else -end
+            (slideInHorizontally(tween(265)) { direction * it / 6 } + fadeIn(tween(230)))
+                .togetherWith(slideOutHorizontally(tween(210)) { -direction * it / 9 } + fadeOut(tween(165)))
+        },
+        label = "direct-domains-navigation",
+    ) { showDomains ->
+        if (showDomains) {
+            DirectDomainsScreen(onBack = { domainsOpen = false })
+        } else {
+            GeneralSettingsContent(
+                listState = listState,
+                onMenuClick = onMenuClick,
+                themeEditorEnabled = themeEditorEnabled,
+                onEditTheme = onEditTheme,
+                onAdvancedSettingsClick = onAdvancedSettingsClick,
+                onPowSettingsClick = onPowSettingsClick,
+                onTorSettingsClick = onTorSettingsClick,
+                onDirectSettingsClick = onDirectSettingsClick,
+                onDomainsClick = { domainsOpen = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeneralSettingsContent(
+    listState: LazyListState,
+    onMenuClick: () -> Unit,
+    themeEditorEnabled: Boolean,
+    onEditTheme: () -> Unit,
+    onAdvancedSettingsClick: () -> Unit,
+    onPowSettingsClick: () -> Unit,
+    onTorSettingsClick: () -> Unit,
+    onDirectSettingsClick: () -> Unit,
+    onDomainsClick: () -> Unit,
+) {
     val context = LocalContext.current
     val isPersian = LocalHomePersian.current
     val engineStore = remember(context) { EngineModeStore.get(context) }
     val engineMode by engineStore.mode.collectAsStateWithLifecycle()
     val localizedTextStyle = homeLocalizedTextStyle().copy(textAlign = TextAlign.Start)
     val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var tileNotice by remember { mutableStateOf<String?>(null) }
     val accent = UacColors.DisconnectedBlue
@@ -291,7 +345,7 @@ internal fun SettingsScreen(
                     LanShareSettingsRow(showDivider = true)
                     QuicBlockSettingsRow(showDivider = true)
                     IranDirectSettingsRow(showDivider = true)
-                    ManualDirectDomainsSettingsRow(showDivider = true)
+                    ManualDirectDomainsSettingsRow(showDivider = true, onClick = onDomainsClick)
                     TrafficUsageSettingsRow(showDivider = false)
                 }
             }
@@ -917,145 +971,17 @@ private fun IranDirectSettingsRow(showDivider: Boolean) {
 }
 
 @Composable
-private fun ManualDirectDomainsSettingsRow(showDivider: Boolean) {
+private fun ManualDirectDomainsSettingsRow(showDivider: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { DirectDomainWhitelist.get(context) }
     val domains by store.domains.collectAsStateWithLifecycle()
-    var draft by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    val focus = LocalFocusManager.current
-    val invalidHint = homeText(
-        "Type a site like ",
-        "آدرس سایت را مثل ",
-    ) + homeLtr("digikala.com")
-    fun tryAdd() {
-        val ok = store.add(draft)
-        if (ok) {
-            draft = ""
-            error = null
-            focus.clearFocus()
-            VpnController.applyDirectWhitelist(context)
-        } else {
-            error = invalidHint
-        }
-    }
-    val summary = when {
-        domains.isEmpty() -> homeText("Empty", "خالی")
-        else -> homeText(
-            "${domains.size} site${if (domains.size == 1) "" else "s"}",
-            "${domains.size} سایت",
-        )
-    }
-    SettingsToggleRow(
+    SettingsNavRow(
         icon = Icons.Outlined.Link,
         title = homeText("My direct domains", "دامنه‌های مستقیم من"),
-        summary = summary,
-        enabled = domains.isNotEmpty(),
-        help = homeText(
-            "Sites you add here open without the VPN.",
-            "سایت‌هایی که اینجا اضافه کنی، بدون فیلترشکن باز می‌شن.",
-        ),
-        extra = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                domains.forEach { host ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            host,
-                            color = UacColors.TextPrimary,
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                        )
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = homeText("Remove", "حذف"),
-                            tint = UacColors.TextSecondary,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    store.remove(host)
-                                    VpnController.applyDirectWhitelist(context)
-                                }
-                                .padding(6.dp),
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = {
-                            draft = it
-                            error = null
-                        },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                homeLtr("digikala.com"),
-                                color = UacColors.TextSecondary.copy(alpha = 0.55f),
-                                fontSize = 13.sp,
-                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                            )
-                        },
-                        textStyle = LocalTextStyle.current.copy(
-                            color = UacColors.TextPrimary,
-                            fontSize = 13.sp,
-                            textDirection = TextDirection.Ltr,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { tryAdd() }),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = UacColors.ConnectedGreen.copy(alpha = 0.55f),
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-                            cursorColor = UacColors.ConnectedGreen,
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                        ),
-                    )
-                    TextButton(
-                        onClick = { tryAdd() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Add,
-                            contentDescription = null,
-                            tint = UacColors.ConnectedGreen,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Text(
-                            homeText("Add", "افزودن"),
-                            color = UacColors.ConnectedGreen,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-                error?.let {
-                    Text(it, color = Color(0xFFFF8A95), fontSize = 11.sp)
-                }
-            }
-        },
+        summary = directDomainsCount(domains.size),
+        isPersian = LocalHomePersian.current,
         showDivider = showDivider,
-        onCheckedChange = null,
+        onClick = onClick,
     )
 }
 

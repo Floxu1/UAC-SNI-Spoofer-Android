@@ -53,6 +53,8 @@ pub struct CarrierStartupTrace {
     stage: AtomicU8,
     http_status: AtomicU16,
     h2_failure: Mutex<Option<(&'static str, Option<u32>)>>,
+    #[cfg(feature = "pow-diagnostics")]
+    diagnostic: Option<crate::pow_diagnostics::Timings>,
 }
 
 impl CarrierStartupTrace {
@@ -78,6 +80,10 @@ impl CarrierStartupTrace {
     pub fn advance(&self, stage: CarrierStartupStage) {
         // Both TLS variants can run at once. A later poll must never move the trace backwards.
         self.stage.fetch_max(stage as u8, Ordering::Relaxed);
+        #[cfg(feature = "pow-diagnostics")]
+        if let Some(timing) = &self.diagnostic {
+            timing.stage_started(stage);
+        }
     }
 
     pub fn stage(&self) -> &'static str {
@@ -98,6 +104,16 @@ impl CarrierStartupTrace {
 
     pub fn http_status(&self) -> u16 {
         self.http_status.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "pow-diagnostics")]
+    pub(crate) fn for_diagnostic() -> Self {
+        Self { diagnostic: Some(crate::pow_diagnostics::Timings::new()), ..Self::default() }
+    }
+
+    #[cfg(feature = "pow-diagnostics")]
+    pub(crate) fn diagnostic_timings(&self) -> &crate::pow_diagnostics::Timings {
+        self.diagnostic.as_ref().expect("diagnostic trace")
     }
 }
 
@@ -369,8 +385,20 @@ pub(crate) fn speed_pick() -> bool {
     env_flag("AETHER_MASQUE_H2_SPEED_PICK", true)
 }
 
+fn pow_h2_window_limit() -> u32 {
+    if !large_windows() { return H2_STREAM_WINDOW_SMALL; }
+    match crate::sysprofile::tuning().mem_mb {
+        Some(0..=1024) => 2 * 1024 * 1024,
+        Some(1025..=3072) => 4 * 1024 * 1024,
+        _ => H2_STREAM_WINDOW,
+    }
+}
+
 fn h2_builder() -> h2::client::Builder {
-    let (stream, connection) = if large_windows() {
+    let (stream, connection) = if cfg!(feature = "pow") {
+        let stream = pow_h2_window_limit();
+        (stream, stream * 2)
+    } else if large_windows() {
         (H2_STREAM_WINDOW, H2_CONNECTION_WINDOW)
     } else {
         (H2_STREAM_WINDOW_SMALL, H2_CONNECTION_WINDOW_SMALL)
@@ -380,11 +408,28 @@ fn h2_builder() -> h2::client::Builder {
         .initial_window_size(stream)
         .initial_connection_window_size(connection)
         .max_send_buffer_size(H2_MAX_SEND_BUFFER);
+    if cfg!(feature = "pow") {
+        builder.enable_push(false).max_header_list_size(64 * 1024);
+    }
     builder
 }
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
-impl Drop for AbortOnDrop {
+fn probe_builder() -> h2::client::Builder {
+    let mut builder = h2_builder();
+    if cfg!(feature = "pow") {
+        builder.initial_window_size(64 * 1024).initial_connection_window_size(128 * 1024).max_send_buffer_size(64 * 1024);
+    }
+    builder
+}
+
+fn require_h2_alpn(selected: Option<&[u8]>) -> Result<()> {
+    if selected == Some(b"h2".as_slice()) { Ok(()) }
+    else { Err(AetherError::Tls("MASQUE requires negotiated ALPN h2".into())) }
+}
+
+struct AbortOnDrop<T = ()>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -493,13 +538,14 @@ pub fn clear_fallback() {
     H2_FALLBACK.store(false, Ordering::Release);
 }
 
+pub fn h2_peer_override() -> Option<SocketAddr> {
+    std::env::var("AETHER_MASQUE_H2_PEER")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+}
+
 pub fn h2_peer(quic_peer: SocketAddr) -> SocketAddr {
-    if let Ok(v) = std::env::var("AETHER_MASQUE_H2_PEER") {
-        if let Ok(addr) = v.trim().parse::<SocketAddr>() {
-            return addr;
-        }
-    }
-    quic_peer
+    h2_peer_override().unwrap_or(quic_peer)
 }
 
 fn log_or_debug(quiet: bool, msg: String) {
@@ -532,7 +578,7 @@ const DATA_PROBE_REQUIRED_SUCCESSES: u32 = 2;
 /// came, so one lost probe does not hold a gateway for the whole verify timeout.
 const DATA_PROBE_RESEND: Duration = Duration::from_millis(700);
 
-fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> {
+fn build_tls(cfg: &H2TunnelConfig, web_pki: bool) -> Result<boring::ssl::ConnectConfiguration> {
     let setting = tls_fingerprint();
     let profile = pick_fingerprint(setting);
     let mut builder =
@@ -582,14 +628,18 @@ fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> 
         .map_err(|e| AetherError::Tls(e.to_string()))?;
 
     let pin_refs: Vec<&[u8]> = cfg.expected_pins.iter().map(|p| p.as_slice()).collect();
-    tls::install_verification(&mut *builder, cfg.pin_endpoint, &pin_refs)?;
+    if web_pki {
+        tls::install_web_pki(&mut builder)?;
+    } else {
+        tls::install_verification(&mut builder, cfg.pin_endpoint, &pin_refs)?;
+    }
 
     let connector = builder.build();
     let mut config = connector
         .configure()
         .map_err(|e| AetherError::Tls(e.to_string()))?;
 
-    let use_pin_verification = cfg.pin_endpoint && !cfg.expected_pins.is_empty();
+    let use_pin_verification = !web_pki && cfg.pin_endpoint && !cfg.expected_pins.is_empty();
     config.set_verify_hostname(!use_pin_verification);
     config.set_use_server_name_indication(true);
 
@@ -663,6 +713,10 @@ async fn connect_tls(
     cfg: &H2TunnelConfig,
     trace: Option<&CarrierStartupTrace>,
 ) -> Result<tokio_boring::SslStream<FragmentingStream<TcpStream>>> {
+    #[cfg(feature = "pow-diagnostics")]
+    if trace.is_some_and(|trace| trace.diagnostic.is_some()) {
+        return connect_tls_once(cfg, FragmentConfig::disabled(), trace).await;
+    }
     let fragmented = FragmentConfig::from_env();
     if !fragmented.enabled {
         return connect_tls_once(cfg, FragmentConfig::disabled(), trace).await;
@@ -698,7 +752,11 @@ async fn connect_tls_once(
     trace: Option<&CarrierStartupTrace>,
 ) -> Result<tokio_boring::SslStream<FragmentingStream<TcpStream>>> {
     advance_startup(trace, CarrierStartupStage::TlsSetup);
-    let tls_config = build_tls(cfg)?;
+    #[cfg(feature = "pow-diagnostics")]
+    let web_pki = trace.is_some_and(|trace| trace.diagnostic.is_some());
+    #[cfg(not(feature = "pow-diagnostics"))]
+    let web_pki = false;
+    let tls_config = build_tls(cfg, web_pki)?;
     advance_startup(trace, CarrierStartupStage::TcpConnect);
     let tcp = connect_tcp(cfg.peer).await?;
     let _ = tcp.set_nodelay(socket_tuning());
@@ -710,7 +768,14 @@ async fn connect_tls_once(
     )
     .await
     {
-        Ok(Ok(tls)) => Ok(tls),
+        Ok(Ok(tls)) => {
+            #[cfg(feature = "pow-diagnostics")]
+            if let Some(timing) = trace.and_then(|trace| trace.diagnostic.as_ref()) {
+                timing.tls_verified();
+            }
+            if cfg!(feature = "pow") { require_h2_alpn(tls.ssl().selected_alpn_protocol())?; }
+            Ok(tls)
+        },
         Ok(Err(error)) => Err(AetherError::Tls(format!("h2 tls handshake: {error}"))),
         Err(_) => Err(AetherError::Tls(format!(
             "h2 tls handshake with {} timed out{}",
@@ -760,13 +825,15 @@ async fn verify_h2_shape(
 
     let attempt = async {
         let tls = connect_tls(cfg, None).await?;
-        let builder = h2_builder();
+        #[cfg(feature = "pow")]
+        let tls = tokio::io::BufWriter::with_capacity(32 * 1024, tls);
+        let builder = probe_builder();
         let (h2, connection) = builder.handshake(tls)
             .await
             .map_err(|e| AetherError::Masque(format!("h2 handshake: {e}")))?;
-        let driver = tokio::spawn(async move {
+        let driver = AbortOnDrop(tokio::spawn(async move {
             let _ = connection.await;
-        });
+        }));
         let mut h2 = h2
             .ready()
             .await
@@ -781,7 +848,7 @@ async fn verify_h2_shape(
         let status = response.status();
         if !status.is_success() {
             let detail = response_snippet(&mut response).await;
-            driver.abort();
+            driver.0.abort();
             return Err(AetherError::Masque(format!(
                 "h2 connect-ip status {} {detail}",
                 status.as_u16()
@@ -789,7 +856,7 @@ async fn verify_h2_shape(
         }
 
         if !data_check {
-            driver.abort();
+            driver.0.abort();
             return Ok(());
         }
 
@@ -798,7 +865,7 @@ async fn verify_h2_shape(
         let probe = masque::build_dns_probe_packet(cfg.local_ipv4);
         let framed = masque::encode_datagram_capsule(&probe);
         if let Err(e) = send_capsule(&mut send_stream, Bytes::from(framed)).await {
-            driver.abort();
+            driver.0.abort();
             return Err(e);
         }
 
@@ -818,33 +885,33 @@ async fn verify_h2_shape(
                             capsules.push(&chunk);
                             loop {
                                 match capsules.next() {
-                                    Ok(Some(Capsule::Datagram(_))) => {
+                                    Ok(Some(Capsule::Datagram(payload))) if masque::strip_datagram_context_ref(&payload).is_some() => {
                                         probe_successes += 1;
                                         if probe_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
-                                            driver.abort();
+                                            driver.0.abort();
                                             return Ok(());
                                         }
                                         let framed = masque::encode_datagram_capsule(&probe);
                                         if let Err(e) =
                                             send_capsule(&mut send_stream, Bytes::from(framed)).await
                                         {
-                                            driver.abort();
+                                            driver.0.abort();
                                             return Err(e);
                                         }
                                         resend.reset();
                                     }
                                     Ok(Some(_)) => continue,
                                     Ok(None) => break,
-                                    Err(_) => break,
+                                    Err(e) => return Err(e),
                                 }
                             }
                         }
                         Some(Err(e)) => {
-                            driver.abort();
+                            driver.0.abort();
                             return Err(AetherError::Masque(format!("h2 body: {e}")));
                         }
                         None => {
-                            driver.abort();
+                            driver.0.abort();
                             return Err(AetherError::Masque("h2 stream closed before data".into()));
                         }
                     }
@@ -853,7 +920,7 @@ async fn verify_h2_shape(
                 _ = resend.tick() => {
                     let framed = masque::encode_datagram_capsule(&probe);
                     if let Err(e) = send_capsule(&mut send_stream, Bytes::from(framed)).await {
-                        driver.abort();
+                        driver.0.abort();
                         return Err(e);
                     }
                 }
@@ -904,6 +971,8 @@ pub(crate) async fn run_with_readiness(
     );
 
     advance_startup(trace, CarrierStartupStage::Http2Handshake);
+    #[cfg(feature = "pow")]
+    let tls = tokio::io::BufWriter::with_capacity(32 * 1024, tls);
     let builder = h2_builder();
     let (h2, mut connection) = builder.handshake(tls)
         .await
@@ -913,10 +982,11 @@ pub(crate) async fn run_with_readiness(
         .ping_pong()
         .ok_or_else(|| AetherError::Masque("h2 connection does not support ping".into()))?;
 
+    let (window_tx, window_rx) = tokio::sync::watch::channel(None);
+    let (driver_done_tx, mut driver_done) = oneshot::channel();
     let driver_handle = tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            log::debug!("[h2] connection driver ended: {e}");
-        }
+        let result = crate::h2_transport::drive(connection, window_rx).await;
+        let _ = driver_done_tx.send(result);
     });
     let _driver_guard = AbortOnDrop(driver_handle);
 
@@ -948,16 +1018,20 @@ pub(crate) async fn run_with_readiness(
     let status = response.status();
     if let Some(trace) = trace {
         trace.http_status.store(status.as_u16(), Ordering::Relaxed);
+        #[cfg(feature = "pow-diagnostics")]
+        if let Some(timing) = &trace.diagnostic {
+            timing.connect_response();
+        }
     }
     log_or_debug(
         quiet,
         format!("[h2] connect-ip status: {}", status.as_u16()),
     );
     if !status.is_success() {
-        return Err(AetherError::Masque(format!(
-            "h2 connect-ip status {}",
-            status.as_u16()
-        )));
+        return Err(AetherError::H2ConnectRejected(status.as_u16()));
+    }
+    if cfg!(feature = "pow") && response.headers().get("capsule-protocol").is_some_and(|v| v.as_bytes() == b"?0") {
+        return Err(AetherError::Masque("edge rejected Capsule protocol".into()));
     }
     advance_startup(trace, CarrierStartupStage::MasqueDataValidation);
     let recv_body = response.into_body();
@@ -987,7 +1061,8 @@ pub(crate) async fn run_with_readiness(
     probe_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let keepalive_period = h2_keepalive_interval();
-    let mut keepalive_interval = tokio::time::interval(keepalive_period);
+    let first_ping = if cfg!(feature = "pow") { tokio::time::Instant::now() + keepalive_period } else { tokio::time::Instant::now() };
+    let mut keepalive_interval = tokio::time::interval_at(first_ping, keepalive_period);
     keepalive_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut awaiting_pong = false;
     let mut pong_deadline: Option<Instant> = None;
@@ -1032,6 +1107,17 @@ pub(crate) async fn run_with_readiness(
     let mut stats_interval = tokio::time::interval(Duration::from_secs(5));
     stats_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut reported_bytes = 0;
+    let mut last_ping = Instant::now();
+    let mut last_received = 0;
+    let mut last_delivered = 0;
+    let mut pow_ping_deferred = false;
+    let max_window = pow_h2_window_limit();
+    // Keep the existing fast-start window; shrink only after a real traffic/RTT sample.
+    let mut window_tuner = crate::h2_transport::WindowTuner::new(max_window, max_window);
+    let mut sample_started = Instant::now();
+    let mut sample_received = 0;
+    let mut sample_waits = 0;
+    let mut ping_started = Instant::now();
 
     loop {
         if data_check && !ready_fired {
@@ -1084,24 +1170,67 @@ pub(crate) async fn run_with_readiness(
             }
 
             _ = keepalive_interval.tick(), if ready_fired && !awaiting_pong => {
+                if cfg!(feature = "pow") {
+                    let delivered = receive_stats.delivered_packets.load(Ordering::Relaxed);
+                    let received = receive_stats.released_bytes.load(Ordering::Relaxed);
+                    let payload = if delivered != last_delivered {
+                        received.saturating_sub(last_received).max(1)
+                    } else {
+                        0
+                    };
+                    last_delivered = delivered;
+                    last_received = received;
+                    if !crate::h2_transport::pow_needs_ping(payload, pow_ping_deferred) {
+                        pow_ping_deferred = true;
+                        continue;
+                    }
+                    pow_ping_deferred = false;
+                } else if crate::wireguard::DIRECT_CORE {
+                    let received = receive_stats.released_bytes.load(Ordering::Relaxed);
+                    let idle = crate::wireguard::DIRECT_IDLE.load(Ordering::Relaxed);
+                    let recently_active = received != last_received;
+                    last_received = received;
+                    if recently_active || (idle && last_ping.elapsed() < Duration::from_secs(60)) {
+                        continue;
+                    }
+                    last_ping = Instant::now();
+                }
                 match ping_pong.send_ping(h2::Ping::opaque()) {
                     Ok(()) => {
+                        ping_started = Instant::now();
                         awaiting_pong = true;
                         pong_deadline = Some(Instant::now() + keepalive_timeout);
                         log::debug!("[h2] keepalive ping sent");
                     }
-                    Err(e) => log::debug!("[h2] keepalive ping send failed: {e}"),
+                    Err(e) => {
+                        if cfg!(feature = "pow") { return Err(AetherError::Masque(format!("h2 keepalive ping send failed: {e}"))); }
+                        log::debug!("[h2] keepalive ping send failed: {e}");
+                    },
                 }
             }
 
-            pong = std::future::poll_fn(|cx| ping_pong.poll_pong(cx)), if awaiting_pong => {
+            pong = tokio::time::timeout_at(
+                tokio::time::Instant::from_std(pong_deadline.unwrap_or_else(Instant::now)),
+                std::future::poll_fn(|cx| ping_pong.poll_pong(cx)),
+            ), if awaiting_pong => {
                 match pong {
-                    Ok(_) => {
+                    Err(_) => continue, // Re-enter the deadline/error handling even on an otherwise idle link.
+                    Ok(Ok(_)) => {
                         awaiting_pong = false;
                         pong_deadline = None;
+                        if cfg!(feature = "pow") {
+                            let received = receive_stats.released_bytes.load(Ordering::Relaxed);
+                            let waits = receive_stats.queue_waits.load(Ordering::Relaxed);
+                            if let Some(window) = window_tuner.sample(received.saturating_sub(sample_received), sample_started.elapsed(), ping_started.elapsed(), waits != sample_waits) {
+                                window_tx.send_replace(Some(window));
+                            }
+                            sample_started = Instant::now();
+                            sample_received = received;
+                            sample_waits = waits;
+                        }
                         log::debug!("[h2] keepalive pong received");
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         let message = format!("HTTP/2 keepalive PONG failed: {e}");
                         log::warn!("[h2] {message}");
                         crate::ffi::record_log(&message);
@@ -1124,11 +1253,25 @@ pub(crate) async fn run_with_readiness(
                 match ctrl {
                     Some(Control::Close) | None => {
                         close_sender(&send_cmd_tx, &mut sender_done).await;
+                        // Let h2 flush the queued END_STREAM/RST and close its transport.
+                        drop(h2);
+                        drop(ping_pong);
+                        _sender_guard.0.abort();
+                        _receiver_guard.0.abort();
+                        let _ = tokio::time::timeout(Duration::from_millis(300), &mut driver_done).await;
                         log_or_debug(quiet, "[h2] closing tunnel".to_string());
                         return Ok(());
                     }
                     Some(Control::Migrate) => {}
                 }
+            }
+
+            done = &mut driver_done => {
+                return Err(AetherError::Masque(match done {
+                    Ok(Err(e)) => format!("h2 connection ended: {e}"),
+                    Ok(Ok(())) => "h2 connection closed".into(),
+                    Err(_) => "h2 connection driver stopped".into(),
+                }));
             }
 
             done = &mut sender_done => {
@@ -1163,6 +1306,11 @@ pub(crate) async fn run_with_readiness(
                     if validate_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
                         ready_fired = true;
                         validate_deadline = None;
+                        if cfg!(feature = "pow") {
+                            last_delivered = receive_stats.delivered_packets.load(Ordering::Relaxed);
+                            last_received = receive_stats.released_bytes.load(Ordering::Relaxed);
+                            keepalive_interval.reset_after(keepalive_period);
+                        }
                         if publish_ready {
                             crate::ffi::mark_ready();
                         }
@@ -1271,7 +1419,7 @@ async fn send_capsule(send: &mut h2::SendStream<Bytes>, data: Bytes) -> Result<(
 
 async fn send_capsule_profiled(
     send: &mut h2::SendStream<Bytes>,
-    data: Bytes,
+    mut data: Bytes,
     stats: Option<&CarrierSendStats>,
 ) -> Result<()> {
     let len = data.len();
@@ -1280,23 +1428,29 @@ async fn send_capsule_profiled(
     }
 
     send.reserve_capacity(len);
-    let wait_started = (stats.is_some() && send.capacity() < len).then(Instant::now);
-    while send.capacity() < len {
-        match futures::future::poll_fn(|cx| send.poll_capacity(cx)).await {
-            Some(Ok(_)) => {}
-            Some(Err(e)) => return Err(AetherError::Masque(format!("h2 capacity: {e}"))),
-            None => return Err(AetherError::Masque("h2 stream closed".into())),
+    while !data.is_empty() {
+        if send.capacity() == 0 {
+            let wait_started = stats.map(|_| Instant::now());
+            loop {
+                match futures::future::poll_fn(|cx| send.poll_capacity(cx)).await {
+                    Some(Ok(cap)) if cap > 0 => break,
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => return Err(AetherError::Masque(format!("h2 capacity: {e}"))),
+                    None => return Err(AetherError::Masque("h2 stream closed".into())),
+                }
+            }
+            if let (Some(stats), Some(started)) = (stats, wait_started) {
+                stats.waits.fetch_add(1, Ordering::Relaxed);
+                stats.wait_micros.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            }
         }
-    }
-
-    send.send_data(data, false)
-        .map_err(|e| AetherError::Masque(format!("h2 send_data: {e}")))?;
-    if let Some(stats) = stats {
-        stats.bytes.fetch_add(len as u64, Ordering::Relaxed);
-        stats.writes.fetch_add(1, Ordering::Relaxed);
-        if let Some(started) = wait_started {
-            stats.waits.fetch_add(1, Ordering::Relaxed);
-            stats.wait_micros.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        // Capsules span DATA frames: consume every usable byte of the peer window.
+        let n = send.capacity().min(data.len());
+        send.send_data(data.split_to(n), false)
+            .map_err(|e| AetherError::Masque(format!("h2 send_data: {e}")))?;
+        if let Some(stats) = stats {
+            stats.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            stats.writes.fetch_add(1, Ordering::Relaxed);
         }
     }
     Ok(())
@@ -1310,14 +1464,14 @@ fn decode_capsules(
     loop {
         match capsules.next() {
             Ok(Some(Capsule::Datagram(payload))) => {
-                let pkt = match masque::strip_datagram_context(&payload) {
+                let pkt = match masque::strip_datagram_context_ref(&payload) {
                     Some(inner) => inner,
                     None => {
                         log::trace!("[h2] discarding a datagram that is not an ip packet");
                         continue;
                     }
                 };
-                packets.push(pkt);
+                packets.push(pkt.to_vec());
             }
             Ok(Some(Capsule::AddressAssign(addrs))) => {
                 for a in addrs {
@@ -1359,7 +1513,7 @@ fn bytes_to_ip(version: u8, bytes: &[u8]) -> Option<IpAddr> {
 
 #[cfg(test)]
 mod tests {
-    use super::data_check_enabled_for;
+    use super::*;
     use super::{clear_fallback, enable_fallback, enabled, set_preferred};
 
     #[test]
@@ -1385,4 +1539,118 @@ mod tests {
         assert!(enabled(), "a user who pinned HTTP/2 keeps HTTP/2");
         set_preferred(false);
     }
+    #[test]
+    fn alpn_must_be_h2_before_sending_the_connection_preface() {
+        assert!(require_h2_alpn(Some(b"h2")).is_ok());
+        assert!(require_h2_alpn(None).is_err());
+        assert!(require_h2_alpn(Some(b"http/1.1")).is_err());
+    }
+
+    trait TestIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+    impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> TestIo for T {}
+
+    struct CountWrites<T> { inner: T, writes: Arc<AtomicU64> }
+    impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CountWrites<T> {
+        fn poll_read(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        }
+    }
+    impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CountWrites<T> {
+        fn poll_write(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            let this = self.get_mut();
+            let result = std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+            if matches!(result, std::task::Poll::Ready(Ok(n)) if n > 0) { this.writes.fetch_add(1, Ordering::Relaxed); }
+            result
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        }
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        }
+    }
+
+    async fn test_upload(window: u32, buffered: bool, old_full_window_wait: bool) -> (usize, u64) {
+        let (client_io, server_io) = tokio::io::duplex(128 * 1024);
+        let writes = Arc::new(AtomicU64::new(0));
+        let counted = CountWrites { inner: client_io, writes: writes.clone() };
+        let io: Box<dyn TestIo> = if buffered {
+            Box::new(tokio::io::BufWriter::with_capacity(32 * 1024, counted))
+        } else { Box::new(counted) };
+        let server = tokio::spawn(async move {
+            let mut builder = h2::server::Builder::new(); builder.initial_window_size(window);
+            let mut connection = builder.handshake::<_, Bytes>(server_io).await.unwrap();
+            let (request, mut response) = connection.accept().await.unwrap().unwrap();
+            response.send_response(http::Response::new(()), true).unwrap();
+            drop(response);
+            let reader = tokio::spawn(async move {
+                let mut body = request.into_body(); let mut total = 0;
+                while let Some(chunk) = body.data().await {
+                    let chunk = chunk.unwrap();
+                    for byte in &chunk { assert_eq!(*byte, (total % 251) as u8); total += 1; }
+                    body.flow_control().release_capacity(chunk.len()).unwrap();
+                }
+                total
+            });
+            while let Some(result) = connection.accept().await { result.unwrap(); }
+            reader.await.unwrap()
+        });
+        let mut server_guard = AbortOnDrop(server);
+        let (client, connection) = h2::client::handshake(io).await.unwrap();
+        let (_windows, window_rx) = tokio::sync::watch::channel(None);
+        let driver = tokio::spawn(crate::h2_transport::drive(connection, window_rx));
+        let mut client = client.ready().await.unwrap();
+        let (response, mut send) = client.send_request(http::Request::builder().uri("https://test.invalid/").body(()).unwrap(), false).unwrap();
+        drop(response.await.unwrap());
+        let count = 1024 * 1024;
+        let data = Bytes::from((0..count).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+        if old_full_window_wait {
+            send.reserve_capacity(data.len());
+            let result = tokio::time::timeout(Duration::from_millis(50), async {
+                while send.capacity() < data.len() { std::future::poll_fn(|cx| send.poll_capacity(cx)).await.unwrap().unwrap(); }
+            }).await;
+            assert!(result.is_err(), "old sender should stall when the batch exceeds the peer window");
+        }
+        tokio::time::timeout(Duration::from_secs(5), send_capsule(&mut send, data)).await.unwrap().unwrap();
+        send.send_data(Bytes::new(), true).unwrap();
+        drop(send); drop(client);
+        tokio::time::timeout(Duration::from_secs(2), driver).await.unwrap().unwrap().unwrap();
+        let total = tokio::time::timeout(Duration::from_secs(2), &mut server_guard.0).await.unwrap().unwrap();
+        (total, writes.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test]
+    async fn a_batch_larger_than_the_peer_window_makes_progress_and_flushes_end_stream() {
+        let (received, _) = test_upload(4096, true, true).await;
+        assert_eq!(received, 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn post_handshake_buffering_reduces_io_writes_without_losing_data() {
+        let (plain_bytes, plain_writes) = test_upload(65535, false, false).await;
+        let (buffered_bytes, buffered_writes) = test_upload(65535, true, false).await;
+        assert_eq!(plain_bytes, buffered_bytes);
+        assert!(buffered_writes < plain_writes, "plain={plain_writes}, buffered={buffered_writes}");
+        eprintln!("H2 coalescing: bytes={plain_bytes}, unbuffered writes={plain_writes}, buffered writes={buffered_writes}");
+    }
+
+    #[tokio::test]
+    async fn driver_observes_server_goaway_without_a_keepalive_timeout() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server_io).await.unwrap();
+            let (_request, _response) = connection.accept().await.unwrap().unwrap();
+            connection.abrupt_shutdown(h2::Reason::ENHANCE_YOUR_CALM);
+            while let Some(result) = connection.accept().await { if result.is_err() { break; } }
+        });
+        let (client, connection) = h2::client::handshake(client_io).await.unwrap();
+        let (_windows, rx) = tokio::sync::watch::channel(None);
+        let driver = tokio::spawn(crate::h2_transport::drive(connection, rx));
+        let mut client = client.ready().await.unwrap();
+        let (_response, _send) = client.send_request(http::Request::builder().uri("https://test.invalid/").body(()).unwrap(), false).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), driver).await.unwrap().unwrap();
+        assert!(result.is_err());
+        server.await.unwrap();
+    }
+
 }

@@ -11,6 +11,8 @@
 extern "C" {
 int direct_start(const char* config);
 int direct_stop();
+int direct_gate_stack(int, unsigned int, int, int);
+void direct_set_idle(int idle);
 int direct_is_running();
 int direct_is_ready();
 const char* direct_last_error();
@@ -110,4 +112,14 @@ Java_com_uacspoofer_mobile_engine_direct_DirectNative_nativeLastError(JNIEnv* en
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_uacspoofer_mobile_engine_direct_DirectNative_nativeLastLog(JNIEnv* env, jclass) {
     return env->NewStringUTF(direct_last_log());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_uacspoofer_mobile_engine_direct_DirectNative_nativeSetIdle(JNIEnv*, jclass, jboolean idle) {
+    direct_set_idle(idle == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_uacspoofer_mobile_engine_direct_DirectNative_nativeGateStack(JNIEnv*, jclass, jint fd, jint addr, jint mtu, jint port) {
+    return direct_gate_stack(fd, static_cast<unsigned int>(addr), mtu, port);
 }

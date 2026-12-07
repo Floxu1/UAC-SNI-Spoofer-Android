@@ -125,6 +125,10 @@ pub(crate) fn proxy_connect_succeeded(head: &[u8]) -> Option<bool> {
 }
 
 pub async fn serve(listen: SocketAddr, stack: StackHandle) -> Result<()> {
+    serve_with_policy(listen, stack, false).await
+}
+
+pub async fn serve_with_policy(listen: SocketAddr, stack: StackHandle, exit_only: bool) -> Result<()> {
     let listener = TcpListener::bind(listen).await?;
     log::info!("socks5 listening on {listen}");
     let bind_ip = listen.ip();
@@ -147,7 +151,7 @@ pub async fn serve(listen: SocketAddr, stack: StackHandle) -> Result<()> {
 
         let stack = stack.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_client(sock, stack, bind_ip).await {
+            if let Err(e) = handle_client(sock, stack, bind_ip, exit_only).await {
                 log::debug!("socks client {peer} ended: {e}");
             }
         });
@@ -178,7 +182,7 @@ pub fn accept_backoff(error: &std::io::Error) -> Option<std::time::Duration> {
     }
 }
 
-async fn handle_client(mut sock: TcpStream, stack: StackHandle, bind_ip: IpAddr) -> Result<()> {
+async fn handle_client(mut sock: TcpStream, stack: StackHandle, bind_ip: IpAddr, exit_only: bool) -> Result<()> {
     handshake(&mut sock).await?;
 
     let mut head = [0u8; 4];
@@ -192,8 +196,8 @@ async fn handle_client(mut sock: TcpStream, stack: StackHandle, bind_ip: IpAddr)
     let (target, port) = read_target(&mut sock, atyp).await?;
 
     match cmd {
-        CMD_CONNECT => handle_connect(sock, stack, target, port).await,
-        CMD_UDP_ASSOCIATE => handle_udp_associate(sock, stack, bind_ip, target, port).await,
+        CMD_CONNECT => handle_connect(sock, stack, target, port, exit_only).await,
+        CMD_UDP_ASSOCIATE if !exit_only => handle_udp_associate(sock, stack, bind_ip, target, port).await,
         _ => {
             reply(&mut sock, REP_NOT_SUPPORTED).await?;
             Err(AetherError::Other("unsupported socks command".into()))
@@ -481,8 +485,9 @@ async fn handle_connect(
     stack: StackHandle,
     target: Target,
     port: u16,
+    exit_only: bool,
 ) -> Result<()> {
-    match route_action(host_of(&target), port) {
+    match if exit_only { Action::Proxy } else { route_action(host_of(&target), port) } {
         Action::Block => {
             log::debug!("[route] block tcp {target}:{port}");
             let _ = reply(&mut sock, REP_NOT_ALLOWED).await;
@@ -495,7 +500,7 @@ async fn handle_connect(
         Action::Proxy => {}
     }
 
-    let via_gateway = gateway_proxy().filter(|_| should_use_gateway(port));
+    let via_gateway = gateway_proxy().filter(|_| !exit_only && should_use_gateway(port));
 
     let conn = match via_gateway {
         Some(proxy) => {

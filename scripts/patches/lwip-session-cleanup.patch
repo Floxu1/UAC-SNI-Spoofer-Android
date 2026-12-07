@@ -1,0 +1,388 @@
+diff --git a/src/core/dns.c b/src/core/dns.c
+index 6540f14..e988d42 100644
+--- a/src/core/dns.c
++++ b/src/core/dns.c
+@@ -398,6 +398,34 @@ dns_tmr(void)
+   dns_check_entries();
+ }
+ 
++/**
++ * Remove the DNS pcbs and forget pending requests and dynamic local host
++ * entries. Called by lwip_fini().
++ */
++void
++dns_fini(void)
++{
++  u8_t i;
++#if DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC
++  struct local_hostlist_entry *entry;
++#endif /* DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC */
++
++  for (i = 0; i < DNS_MAX_SOURCE_PORTS; i++) {
++    if (dns_pcbs[i] != NULL) {
++      udp_remove(dns_pcbs[i]);
++      dns_pcbs[i] = NULL;
++    }
++  }
++  memset(dns_table, 0, sizeof(dns_table));
++  memset(dns_requests, 0, sizeof(dns_requests));
++#if DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC
++  while ((entry = local_hostlist_dynamic) != NULL) {
++    local_hostlist_dynamic = entry->next;
++    memp_free(MEMP_LOCALHOSTLIST, entry);
++  }
++#endif /* DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC */
++}
++
+ #if DNS_LOCAL_HOSTLIST
+ static void
+ dns_init_local(void)
+diff --git a/src/core/init.c b/src/core/init.c
+index b906eff..489234e 100644
+--- a/src/core/init.c
++++ b/src/core/init.c
+@@ -47,6 +47,7 @@
+ #include "lwip/sockets.h"
+ #include "lwip/ip.h"
+ #include "lwip/raw.h"
++#include "lwip/priv/raw_priv.h"
+ #include "lwip/udp.h"
+ #include "lwip/priv/tcp_priv.h"
+ #include "lwip/igmp.h"
+@@ -54,6 +55,8 @@
+ #include "lwip/timeouts.h"
+ #include "lwip/etharp.h"
+ #include "lwip/ip6.h"
++#include "lwip/ip4_frag.h"
++#include "lwip/ip6_frag.h"
+ #include "lwip/nd6.h"
+ #include "lwip/mld6.h"
+ #include "lwip/api.h"
+@@ -388,3 +391,47 @@ lwip_init(void)
+   sys_timeouts_init();
+ #endif /* LWIP_TIMERS */
+ }
++
++/**
++ * @ingroup lwip_nosys
++ * Release the global state of all modules, so that lwip_init() can be
++ * called again in the same process.
++ *
++ * Before calling it, remove all netifs with netif_remove() and close or
++ * remove the application's own pcbs. Call it only when the stack is no
++ * longer running (NO_SYS=1, or the tcpip thread has stopped) and never
++ * from an lwIP callback.
++ *
++ * Remaining pcbs, pending timeouts, IP reassembly buffers and DNS requests
++ * are freed without calling application callbacks (tcp ext_args destroy
++ * callbacks included) and without sending anything.
++ */
++void
++lwip_fini(void)
++{
++#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
++  sys_timeouts_fini();
++#endif /* LWIP_TIMERS && !LWIP_TIMERS_CUSTOM */
++#if LWIP_TCP
++  tcp_fini();
++#endif /* LWIP_TCP */
++#if LWIP_DNS
++  dns_fini();
++#endif /* LWIP_DNS */
++#if LWIP_UDP
++  udp_fini();
++#endif /* LWIP_UDP */
++#if LWIP_RAW
++  raw_fini();
++#endif /* LWIP_RAW */
++#if LWIP_IPV4 && IP_REASSEMBLY
++  ip_reass_fini();
++#endif /* LWIP_IPV4 && IP_REASSEMBLY */
++#if LWIP_IPV6 && LWIP_IPV6_REASS
++  ip6_reass_fini();
++#endif /* LWIP_IPV6 && LWIP_IPV6_REASS */
++#if !LWIP_SINGLE_NETIF
++  netif_list = NULL;
++#endif /* !LWIP_SINGLE_NETIF */
++  netif_default = NULL;
++}
+diff --git a/src/core/ipv4/ip4_frag.c b/src/core/ipv4/ip4_frag.c
+index 5303144..e421cea 100644
+--- a/src/core/ipv4/ip4_frag.c
++++ b/src/core/ipv4/ip4_frag.c
+@@ -151,6 +151,28 @@ ip_reass_tmr(void)
+   }
+ }
+ 
++/**
++ * Free all datagrams and their pbufs without sending ICMP.
++ */
++void
++ip_reass_fini(void)
++{
++  struct ip_reassdata *ipr;
++  struct pbuf *p, *pcur;
++
++  while ((ipr = reassdatagrams) != NULL) {
++    p = ipr->p;
++    while (p != NULL) {
++      pcur = p;
++      p = ((struct ip_reass_helper *)p->payload)->next_pbuf;
++      pbuf_free(pcur);
++    }
++    reassdatagrams = ipr->next;
++    memp_free(MEMP_REASSDATA, ipr);
++  }
++  ip_reass_pbufcount = 0;
++}
++
+ /**
+  * Free a datagram (struct ip_reassdata) and all its pbufs.
+  * Updates the total count of enqueued pbufs (ip_reass_pbufcount),
+diff --git a/src/core/ipv6/ip6_frag.c b/src/core/ipv6/ip6_frag.c
+index ba91cfd..0ae83eb 100644
+--- a/src/core/ipv6/ip6_frag.c
++++ b/src/core/ipv6/ip6_frag.c
+@@ -137,6 +137,28 @@ ip6_reass_tmr(void)
+    }
+ }
+ 
++/**
++ * Free all datagrams and their pbufs without sending ICMP.
++ */
++void
++ip6_reass_fini(void)
++{
++  struct ip6_reassdata *ipr;
++  struct pbuf *p, *pcur;
++
++  while ((ipr = reassdatagrams) != NULL) {
++    p = ipr->p;
++    while (p != NULL) {
++      pcur = p;
++      p = ((struct ip6_reass_helper *)p->payload)->next_pbuf;
++      pbuf_free(pcur);
++    }
++    reassdatagrams = ipr->next;
++    memp_free(MEMP_IP6_REASSDATA, ipr);
++  }
++  ip6_reass_pbufcount = 0;
++}
++
+ /**
+  * Free a datagram (struct ip6_reassdata) and all its pbufs.
+  * Updates the total count of enqueued pbufs (ip6_reass_pbufcount),
+diff --git a/src/core/raw.c b/src/core/raw.c
+index d85aaec..05b79f1 100644
+--- a/src/core/raw.c
++++ b/src/core/raw.c
+@@ -65,6 +65,20 @@
+ /** The list of RAW PCBs */
+ static struct raw_pcb *raw_pcbs;
+ 
++/**
++ * Free all pcbs without calling any callbacks.
++ */
++void
++raw_fini(void)
++{
++  struct raw_pcb *pcb;
++
++  while ((pcb = raw_pcbs) != NULL) {
++    raw_pcbs = pcb->next;
++    memp_free(MEMP_RAW_PCB, pcb);
++  }
++}
++
+ static u8_t
+ raw_input_local_match(struct raw_pcb *pcb, u8_t broadcast)
+ {
+diff --git a/src/core/tcp.c b/src/core/tcp.c
+index 9961346..6155680 100644
+--- a/src/core/tcp.c
++++ b/src/core/tcp.c
+@@ -205,6 +205,38 @@ tcp_init(void)
+ #endif /* LWIP_RAND */
+ }
+ 
++/**
++ * Free all pcbs without calling any callbacks.
++ */
++void
++tcp_fini(void)
++{
++  struct tcp_pcb *pcb;
++  size_t i;
++
++  for (i = 1; i < LWIP_ARRAYSIZE(tcp_pcb_lists); i++) {
++    while ((pcb = *tcp_pcb_lists[i]) != NULL) {
++      *tcp_pcb_lists[i] = pcb->next;
++      tcp_segs_free(pcb->unsent);
++      tcp_segs_free(pcb->unacked);
++#if TCP_QUEUE_OOSEQ
++      tcp_segs_free(pcb->ooseq);
++#endif /* TCP_QUEUE_OOSEQ */
++      if (pcb->refused_data != NULL) {
++        pbuf_free(pcb->refused_data);
++      }
++      memp_free(MEMP_TCP_PCB, pcb);
++    }
++  }
++
++  while ((pcb = tcp_listen_pcbs.pcbs) != NULL) {
++    tcp_listen_pcbs.pcbs = pcb->next;
++    memp_free(MEMP_TCP_PCB_LISTEN, pcb);
++  }
++
++  tcp_active_pcbs_changed = 0;
++}
++
+ /** Free a tcp pcb */
+ void
+ tcp_free(struct tcp_pcb *pcb)
+diff --git a/src/core/timeouts.c b/src/core/timeouts.c
+index 91657eb..0520a54 100644
+--- a/src/core/timeouts.c
++++ b/src/core/timeouts.c
+@@ -272,6 +272,18 @@ void sys_timeouts_init(void)
+   }
+ }
+ 
++/** Free all pending timeouts without calling their handlers */
++void
++sys_timeouts_fini(void)
++{
++  struct sys_timeo *t;
++
++  while ((t = next_timeout) != NULL) {
++    next_timeout = t->next;
++    memp_free(MEMP_SYS_TIMEOUT, t);
++  }
++}
++
+ /**
+  * Create a one-shot timer (aka timeout). Timeouts are processed in the
+  * following cases:
+diff --git a/src/core/udp.c b/src/core/udp.c
+index 4ab0c62..94a7b56 100644
+--- a/src/core/udp.c
++++ b/src/core/udp.c
+@@ -91,6 +91,20 @@ udp_init(void)
+ #endif /* LWIP_RAND */
+ }
+ 
++/**
++ * Free all pcbs without calling any callbacks.
++ */
++void
++udp_fini(void)
++{
++  struct udp_pcb *pcb;
++
++  while ((pcb = udp_pcbs) != NULL) {
++    udp_pcbs = pcb->next;
++    memp_free(MEMP_UDP_PCB, pcb);
++  }
++}
++
+ /**
+  * Allocate a new local UDP port.
+  *
+diff --git a/src/include/lwip/dns.h b/src/include/lwip/dns.h
+index 0913415..9e6f9c3 100644
+--- a/src/include/lwip/dns.h
++++ b/src/include/lwip/dns.h
+@@ -103,6 +103,7 @@ extern const ip_addr_t dns_mquery_v6group;
+ typedef void (*dns_found_callback)(const char *name, const ip_addr_t *ipaddr, void *callback_arg);
+ 
+ void             dns_init(void);
++void             dns_fini(void);
+ void             dns_tmr(void);
+ void             dns_setserver(u8_t numdns, const ip_addr_t *dnsserver);
+ const ip_addr_t* dns_getserver(u8_t numdns);
+diff --git a/src/include/lwip/init.h b/src/include/lwip/init.h
+index f579da4..6f4723b 100644
+--- a/src/include/lwip/init.h
++++ b/src/include/lwip/init.h
+@@ -93,6 +93,8 @@ extern "C" {
+ /* Modules initialization */
+ void lwip_init(void);
+ 
++void lwip_fini(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/include/lwip/ip4_frag.h b/src/include/lwip/ip4_frag.h
+index ed5bf14..ad5a5a2 100644
+--- a/src/include/lwip/ip4_frag.h
++++ b/src/include/lwip/ip4_frag.h
+@@ -69,6 +69,7 @@ struct ip_reassdata {
+ 
+ void ip_reass_init(void);
+ void ip_reass_tmr(void);
++void ip_reass_fini(void);
+ struct pbuf * ip4_reass(struct pbuf *p);
+ #endif /* IP_REASSEMBLY */
+ 
+diff --git a/src/include/lwip/ip6_frag.h b/src/include/lwip/ip6_frag.h
+index 87e0e86..1f74e5d 100644
+--- a/src/include/lwip/ip6_frag.h
++++ b/src/include/lwip/ip6_frag.h
+@@ -113,6 +113,7 @@ struct ip6_reassdata {
+ 
+ #define ip6_reass_init() /* Compatibility define */
+ void ip6_reass_tmr(void);
++void ip6_reass_fini(void);
+ struct pbuf *ip6_reass(struct pbuf *p);
+ 
+ #endif /* LWIP_IPV6 && LWIP_IPV6_REASS */
+diff --git a/src/include/lwip/priv/raw_priv.h b/src/include/lwip/priv/raw_priv.h
+index d4561d4..1b318d5 100644
+--- a/src/include/lwip/priv/raw_priv.h
++++ b/src/include/lwip/priv/raw_priv.h
+@@ -58,6 +58,8 @@ typedef enum raw_input_state
+ /* The following functions are the lower layer interface to RAW. */
+ raw_input_state_t raw_input(struct pbuf *p, struct netif *inp);
+ 
++void raw_fini(void);
++
+ void raw_netif_ip_addr_changed(const ip_addr_t* old_addr, const ip_addr_t* new_addr);
+ 
+ #ifdef __cplusplus
+diff --git a/src/include/lwip/priv/tcp_priv.h b/src/include/lwip/priv/tcp_priv.h
+index a8e87e5..bac0e16 100644
+--- a/src/include/lwip/priv/tcp_priv.h
++++ b/src/include/lwip/priv/tcp_priv.h
+@@ -59,6 +59,7 @@ extern "C" {
+ 
+ /* Lower layer interface to TCP: */
+ void             tcp_init    (void);  /* Initialize this module. */
++void             tcp_fini    (void);  /* Free all pcbs. */
+ void             tcp_tmr     (void);  /* Must be called every
+                                          TCP_TMR_INTERVAL
+                                          ms. (Typically 250 ms). */
+diff --git a/src/include/lwip/timeouts.h b/src/include/lwip/timeouts.h
+index b601f9e..4899668 100644
+--- a/src/include/lwip/timeouts.h
++++ b/src/include/lwip/timeouts.h
+@@ -101,6 +101,7 @@ struct sys_timeo {
+ };
+ 
+ void sys_timeouts_init(void);
++void sys_timeouts_fini(void);
+ 
+ #if LWIP_DEBUG_TIMERNAMES
+ void sys_timeout_debug(u32_t msecs, sys_timeout_handler handler, void *arg, const char* handler_name);
+diff --git a/src/include/lwip/udp.h b/src/include/lwip/udp.h
+index 422c735..1c2b677 100644
+--- a/src/include/lwip/udp.h
++++ b/src/include/lwip/udp.h
+@@ -166,6 +166,7 @@ err_t            udp_sendto_if_src_chksum(struct udp_pcb *pcb, struct pbuf *p,
+ void             udp_input      (struct pbuf *p, struct netif *inp);
+ 
+ void             udp_init       (void);
++void             udp_fini       (void);
+ 
+ /* for compatibility with older implementation */
+ #define udp_new_ip6() udp_new_ip_type(IPADDR_TYPE_V6)

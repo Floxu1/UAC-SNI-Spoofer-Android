@@ -31,6 +31,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Cloud
@@ -69,11 +70,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uacspoofer.mobile.core.ConnectionState
 import com.uacspoofer.mobile.core.ConnectionStateStore
 import com.uacspoofer.mobile.core.VpnController
+import com.uacspoofer.mobile.engine.direct.DirectExitProvider
+import com.uacspoofer.mobile.engine.direct.RiseupDirectory
+import com.uacspoofer.mobile.engine.direct.GateDirectory
 import com.uacspoofer.mobile.engine.direct.DirectEngineSettings
 import com.uacspoofer.mobile.engine.direct.DirectEngineStore
 import com.uacspoofer.mobile.engine.direct.DirectPhase
 import com.uacspoofer.mobile.engine.direct.DirectScanMode
 import com.uacspoofer.mobile.engine.direct.DirectStatusStore
+import com.uacspoofer.mobile.engine.direct.OpenRungDirectory
 import com.uacspoofer.mobile.engine.pow.PowRegions
 import com.uacspoofer.mobile.ui.theme.UacColors
 import java.util.Locale
@@ -83,6 +88,8 @@ internal fun DirectSettingsScreen(onBack: () -> Unit, unlocked: Boolean, onUnloc
     val accent = DirectAccent
     val context = LocalContext.current
     val store = remember(context) { DirectEngineStore.get(context) }
+    val battery = remember(context) { com.uacspoofer.mobile.settings.BatterySettingsStore.get(context) }
+    val power by battery.settings.collectAsStateWithLifecycle()
     val s by store.settings.collectAsStateWithLifecycle()
     val status by DirectStatusStore.status.collectAsStateWithLifecycle()
     val connectionState by ConnectionStateStore.state.collectAsStateWithLifecycle()
@@ -112,8 +119,12 @@ internal fun DirectSettingsScreen(onBack: () -> Unit, unlocked: Boolean, onUnloc
                     unlocked = unlocked,
                     settings = s,
                     routePending = connectionState == ConnectionState.CONNECTED && status.phase == DirectPhase.CONNECTED &&
-                        status.usingWireGuard != s.wireGuardOverDirect,
-                    onRouteChange = { save(s.copy(wireGuardOverDirect = it)) },
+                        (status.openRung != s.openRung || (!s.openRung && status.usingWireGuard != s.wireGuardOverDirect)),
+                    onRouteChange = { save(s.copy(wireGuardOverDirect = it,
+                        exitProvider = if (it) s.exitProvider else DirectExitProvider.AUTOMATIC)) },
+                    onOpenRung = { save(s.copy(openRung = it)) },
+                    onProvider = { VpnController.selectDirectProvider(context, it) },
+                    onCacheHours = { save(s.copy(gateCacheHours = it)) },
                     pingMs = status.ipScan?.selectedPingMs.takeIf { connectionState == ConnectionState.CONNECTED },
                     onScanModeChange = { save(s.copy(scanMode = it)) },
                     dnsSummary = status.selectedDnsLabel?.takeIf { automaticDnsAddress != null }
@@ -126,7 +137,11 @@ internal fun DirectSettingsScreen(onBack: () -> Unit, unlocked: Boolean, onUnloc
                     onCountryChange = { VpnController.selectDirectExit(context, it) },
                 )
             }
-            item {
+            if (s.openRung) {
+                item { OpenRungNetworkCard() }
+                item { OpenRungIdentityCard() }
+            }
+            if (!s.openRung) item {
                 PowCard {
                     val actionLabel = if (advancedOpen) homeText("Collapse", "جمع کردن") else homeText("Expand", "باز کردن")
                     val arrowRotation by animateFloatAsState(
@@ -161,13 +176,39 @@ internal fun DirectSettingsScreen(onBack: () -> Unit, unlocked: Boolean, onUnloc
             }
             item {
                 AnimatedVisibility(
-                    visible = advancedOpen,
+                    visible = advancedOpen && !s.openRung,
                     enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(320)) +
                         fadeIn(animationSpec = tween(220, delayMillis = 45)),
                     exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(240)) +
                         fadeOut(animationSpec = tween(140)),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PowCard {
+                            PowSwitchRow(Icons.Outlined.NetworkCheck, homeText("Balanced background checks", "پایش متعادل در پس‌زمینه"),
+                                homeText("Space out checks during screen-off idle.", "در بیکاری با صفحهٔ خاموش، فاصلهٔ آزمون‌ها بیشتر می‌شود."),
+                                power.lightDirectChecks, DirectAccent) { battery.save(power.copy(lightDirectChecks = it)) }
+                            PowRowDivider()
+                            PowSwitchRow(Icons.Outlined.Speed, homeText("Learn routes on this network", "یادگیری مسیر روی این شبکه"),
+                                homeText("Reuse a recently verified route at the next connection.", "در اتصال بعدی، مسیر موفق اخیر زودتر امتحان می‌شود."),
+                                s.learnRoutes, DirectAccent) { save(s.copy(learnRoutes = it)) }
+                            if (!s.autoSelectDns) {
+                                PowRowDivider()
+                                PowSwitchRow(Icons.Outlined.Public, homeText("Disable foreign DNS fallbacks", "غیرفعال کردن DNS جایگزین خارجی"),
+                                    homeText("Disable automatic foreign DNS fallbacks.", "جایگزین‌های خودکار DNS خارجی غیرفعال می‌شوند."),
+                                    s.strictDns, DirectAccent) { save(s.copy(strictDns = it)) }
+                            }
+                            var cleared by remember { mutableStateOf(false) }
+                            PowButton(text = if (cleared) homeText("Network history cleared", "سابقهٔ شبکه پاک شد")
+                                else homeText("Forget this network’s routes", "پاک‌کردن سابقهٔ مسیرهای این شبکه"),
+                                enabled = !cleared, accent = accent, filled = false, modifier = Modifier.fillMaxWidth()) {
+                                val memory = com.uacspoofer.mobile.engine.direct.DirectPathMemory(context)
+                                memory.network()?.let { key ->
+                                    memory.forget(key)
+                                    com.uacspoofer.mobile.engine.direct.DirectH2Profiles.forgetDirect(context, key)
+                                    cleared = true
+                                }
+                            }
+                        }
                         DirectNetworkSettings(s, ::save)
                         PowCard {
                             Column(Modifier.padding(PowPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -217,12 +258,66 @@ private fun DirectConnectionCard(
     routePending: Boolean,
     pingMs: Long?,
     onRouteChange: (Boolean) -> Unit,
+    onOpenRung: (Boolean) -> Unit,
+    onProvider: (DirectExitProvider) -> Unit,
+    onCacheHours: (Int) -> Unit,
     onScanModeChange: (DirectScanMode) -> Unit,
     dnsSummary: String?,
     onAutoDnsChange: (Boolean) -> Unit,
     onCountryChange: (String) -> Unit,
 ) {
     PowCard {
+        if ((com.uacspoofer.mobile.BuildConfig.OPENRUNG_TEST || com.uacspoofer.mobile.BuildConfig.DEBUG)) {
+            val method = homeText("Connection method", "روش اتصال")
+            PowPickerRow(icon = Icons.Outlined.NetworkCheck, label = method, sheetTitle = method,
+                choices = listOf(
+                    PowMenuChoice("openrung", "OpenDirect", homeText("Experimental", "آزمایشی")),
+                    PowMenuChoice("existing", if (settings.wireGuardOverDirect) "Direct" else homeText("Direct to sites", "اتصال به سایت")),
+                ),
+                selectedId = if (settings.openRung) "openrung" else "existing",
+                subtitle = when {
+                    routePending -> homeText("Reconnect to apply.", "با اتصال دوباره اعمال می‌شود.")
+                    settings.openRung -> homeText("Experimental", "آزمایشی")
+                    else -> null
+                },
+                accent = DirectAccent, onSelect = { onOpenRung(it == "openrung") })
+            PowRowDivider()
+        }
+        if (settings.openRung) {
+            val locale = if (LocalHomePersian.current) Locale("fa") else Locale.ENGLISH
+            val countries = directCountries(settings.exitProvider, openRung = true)
+            val loading by OpenRungDirectory.loading.collectAsStateWithLifecycle()
+            val failed by OpenRungDirectory.failed.collectAsStateWithLifecycle()
+            val countryTitle = homeText("Connection country", "کشور اتصال")
+            PowPickerRow(icon = Icons.Outlined.Public, label = countryTitle, sheetTitle = countryTitle,
+                choices = listOf(PowMenuChoice("", homeText("Automatic", "خودکار"))) +
+                    countries.map { PowMenuChoice(it, PowRegions.name(it, locale)) },
+                selectedId = settings.openRungCountry,
+                unlistedTitle = settings.openRungCountry.takeIf { it.isNotEmpty() }?.let { PowRegions.name(it, locale) },
+                subtitle = when {
+                    loading -> homeText("Updating available countries…", "در حال دریافت کشورهای موجود…")
+                    failed -> homeText("Could not update countries. Try reopening this page.", "دریافت کشورها ناموفق بود. صفحه را دوباره باز کنید.")
+                    else -> null
+                },
+                accent = DirectAccent, onSelect = onCountryChange)
+            PowRowDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = PowPad, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(Icons.Outlined.Shield, null, tint = UacColors.TextSecondary, modifier = Modifier.size(16.dp))
+                Text(
+                    homeText("OpenDirect may retain connection metadata for up to seven days.",
+                        "OpenDirect ممکن است اطلاعات اتصال را تا هفت روز نگه دارد."),
+                    modifier = Modifier.weight(1f),
+                    color = UacColors.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+            return@PowCard
+        }
         if (unlocked) {
             Column(Modifier.padding(PowPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -233,14 +328,14 @@ private fun DirectConnectionCard(
                 )
                 Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DirectModeChoice(
-                        label = homeText("Direct", "مستقیم"),
+                        label = homeText("Direct to sites", "اتصال به سایت"),
                         icon = Icons.Outlined.Bolt,
                         selected = !settings.wireGuardOverDirect,
                         modifier = Modifier.weight(1f),
                         onSelect = { onRouteChange(false) },
                     )
                     DirectModeChoice(
-                        label = homeText("Cloudflare", "کلودفلر"),
+                        label = "Direct",
                         icon = Icons.Outlined.Cloud,
                         selected = settings.wireGuardOverDirect,
                         modifier = Modifier.weight(1f),
@@ -252,20 +347,30 @@ private fun DirectConnectionCard(
                 }
             }
         }
-        if (unlocked && settings.wireGuardOverDirect) {
+        val providerTitle = homeText("Exit Provider", "سرویس خروجی")
+        PowPickerRow(icon = Icons.Outlined.Public, label = providerTitle, sheetTitle = providerTitle,
+            choices = DirectExitProvider.entries.map { PowMenuChoice(it.id, directProviderName(it)) },
+            selectedId = settings.exitProvider.id, accent = DirectAccent,
+            onSelect = { onProvider(DirectExitProvider.stored(it)) })
+        if (settings.exitProvider == DirectExitProvider.VPN_GATE) {
+            val refresh = homeText("Refresh server list", "تازه‌سازی فهرست سرورها")
+            PowPickerRow(icon = Icons.Outlined.NetworkCheck, label = refresh, sheetTitle = refresh,
+                subtitle = homeText("On connection. Volunteer relays log connections.", "هنگام اتصال. سرورهای داوطلب اطلاعات اتصال را ثبت می‌کنند."),
+                choices = listOf(1, 6, 24).map { PowMenuChoice(it.toString(), homeText("$it h", "$it ساعت")) },
+                selectedId = settings.gateCacheHours.toString(), accent = DirectAccent, onSelect = { onCacheHours(it.toInt()) })
+        }
+        if (settings.wireGuardOverDirect) {
             PowRowDivider()
             val nameLocale = if (LocalHomePersian.current) Locale("fa") else Locale.ENGLISH
-            val countries = remember(nameLocale) {
-                PowRegions.options(emptyList()).map { PowMenuChoice(it, PowRegions.name(it, nameLocale)) }
-            }
+            val countries = directCountries(settings.exitProvider).map { PowMenuChoice(it, PowRegions.name(it, nameLocale)) }
             PowPickerRow(
                 icon = Icons.Outlined.Public,
                 label = homeText("Exit country", "کشور خروجی"),
                 sheetTitle = homeText("Exit country", "کشور خروجی"),
-                subtitle = homeText("Picking a country turns on Psiphon.", "با انتخاب کشور، سایفون روشن می‌شود."),
+                subtitle = directProviderName(settings.exitProvider),
                 choices = listOf(PowMenuChoice("", homeText("Automatic", "خودکار"))) + countries,
-                selectedId = settings.exitCountryCode,
-                unlistedTitle = settings.exitCountryCode.takeIf { it.isNotBlank() }?.let { PowRegions.name(it, nameLocale) },
+                selectedId = settings.requestedCountry,
+                unlistedTitle = settings.requestedCountry.takeIf { it.isNotBlank() }?.let { PowRegions.name(it, nameLocale) },
                 accent = DirectAccent,
                 onSelect = onCountryChange,
             )
@@ -307,8 +412,8 @@ private fun DirectConnectionCard(
             icon = Icons.Outlined.Public,
             title = homeText("Choose DNS automatically", "انتخاب خودکار DNS"),
             subtitle = dnsSummary ?: homeText(
-                "Tests DNS services at each connection and picks the fastest that responds correctly.",
-                "در هر اتصال، سریع‌ترین DNS با پاسخ سالم را انتخاب می‌کند.",
+                "Prefers a recent resolver and verifies its answers.",
+                "پاسخ DNS موفق اخیر را بررسی می‌کند و در صورت نیاز سرویس دیگری را می‌آزماید.",
             ),
             checked = settings.autoSelectDns,
             accent = DirectAccent,
@@ -427,4 +532,40 @@ private fun DirectNumber(label: String, value: Int, modifier: Modifier, onChange
             focusedBorderColor = DirectAccent,
         ),
     )
+}
+
+@Composable
+internal fun directProviderName(provider: DirectExitProvider): String = when (provider) {
+    DirectExitProvider.AUTOMATIC -> homeText("Automatic", "خودکار")
+    DirectExitProvider.PSIPHON -> homeText("Psiphon", "سایفون")
+    DirectExitProvider.RISEUP -> homeText("RiseupVPN", "رایزآپ VPN")
+    DirectExitProvider.VPN_GATE -> "VPN Gate"
+}
+
+@Composable
+internal fun directCountries(provider: DirectExitProvider, openRung: Boolean = false, active: Boolean = true): List<String> {
+    if (openRung) {
+        val ctx = LocalContext.current
+        androidx.compose.runtime.LaunchedEffect(ctx, active) {
+            if (active) OpenRungDirectory.refresh(ctx)
+        }
+        val countries by OpenRungDirectory.countries.collectAsStateWithLifecycle()
+        return countries
+    }
+    return when (provider) {
+        DirectExitProvider.AUTOMATIC -> emptyList()
+        DirectExitProvider.PSIPHON -> remember { PowRegions.options(emptyList()) }
+        DirectExitProvider.RISEUP -> {
+            val ctx = LocalContext.current
+            androidx.compose.runtime.LaunchedEffect(ctx) { RiseupDirectory.loadCountries(ctx) }
+            val countries by RiseupDirectory.countries.collectAsStateWithLifecycle()
+            countries
+        }
+        DirectExitProvider.VPN_GATE -> {
+            val ctx = LocalContext.current
+            androidx.compose.runtime.LaunchedEffect(ctx) { GateDirectory.loadCountries(ctx) }
+            val countries by GateDirectory.countries.collectAsStateWithLifecycle()
+            countries
+        }
+    }
 }
