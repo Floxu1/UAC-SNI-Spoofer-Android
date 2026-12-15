@@ -561,7 +561,18 @@ async fn hunt_gateway(
     if !h2_names.is_empty() && effective_ip == IpScan::Both {
         // Give IPv6 a turn in the first batch on IPv4-filtered networks.
         let (v6, v4): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|(ip, _)| ip.is_ipv6());
-        candidates = v6.iter().take(3).copied().chain(v4).chain(v6.iter().skip(3).copied()).collect();
+        if h2_names.len() > 1 {
+            let mut ipv6 = v6.into_iter();
+            let mut ipv4 = v4.into_iter();
+            candidates = Vec::new();
+            while ipv4.len() + ipv6.len() > 0 {
+                candidates.extend(ipv4.by_ref().take(1));
+                candidates.extend(ipv6.by_ref().take(1));
+                candidates.extend(ipv4.by_ref().take(1));
+            }
+        } else {
+            candidates = v6.iter().take(3).copied().chain(v4).chain(v6.iter().skip(3).copied()).collect();
+        }
     }
 
     log::info!(
@@ -583,17 +594,21 @@ async fn hunt_gateway(
     };
 
     let mut routes = Vec::new();
-    for (ip, port) in candidates {
-        let failed = rejected_routes.get(&SocketAddr::new(ip, port));
-        routes.extend(names.iter()
-            .filter(|sni| !sni.as_ref().is_some_and(|sni| failed.is_some_and(|names| names.contains(sni))))
-            .cloned()
-            .map(|sni| (ip, port, sni)));
+    let ranked = names.len() > 1;
+    let width = if ranked { candidates.len().min(3) } else { candidates.len() };
+    for (rank, name) in names.iter().enumerate() {
+        for &(ip, port) in candidates.iter().cycle().skip(rank * width).take(width) {
+            let failed = rejected_routes.get(&SocketAddr::new(ip, port));
+            if !name.as_ref().is_some_and(|sni| failed.is_some_and(|set| set.contains(sni))) {
+                routes.push((ip, port, name.clone()));
+            }
+        }
     }
+    let priority = |name: &Option<String>| names.iter().position(|n| n == name).unwrap_or(usize::MAX);
     let stream = futures::stream::iter(routes.into_iter().map(|(ip, port, sni)| async move {
         verify_one(probe, ip, port, timeout, ironclad, sni.as_deref()).await.map(|result| (result, sni))
     }))
-    .buffer_unordered(st.concurrency);
+    .buffer_unordered(if ranked { st.concurrency.min(9) } else { st.concurrency });
     tokio::pin!(stream);
 
     let deadline = Instant::now() + st.overall_deadline;
@@ -635,13 +650,17 @@ async fn hunt_gateway(
                     }
                     Some(Some((pr, sni))) => {
                         log::info!("[+] candidate ok {}:{} rtt={:?}", pr.ip, pr.port, pr.rtt);
-                        if st.early_exit_first {
+                        if (ranked && priority(&sni) == 0) || (!ranked && st.early_exit_first) {
                             return Ok((pr, sni));
                         }
                         best = Some(match best {
-                            Some(cur) if cur.0.rtt <= pr.rtt => cur,
+                            Some(cur) if (priority(&cur.1), cur.0.rtt) <= (priority(&sni), pr.rtt) => cur,
                             _ => (pr, sni),
                         });
+                        if ranked {
+                            quiet_until.get_or_insert_with(|| Instant::now() + Duration::from_millis(350));
+                            continue;
+                        }
                         found += 1;
                         if quiet_until.is_none() && !st.quiet_after_first.is_zero() {
                             quiet_until = Some(Instant::now() + st.quiet_after_first);

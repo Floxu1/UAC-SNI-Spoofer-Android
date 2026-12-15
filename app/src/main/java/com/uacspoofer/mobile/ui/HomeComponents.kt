@@ -1419,6 +1419,7 @@ private data class PowStepRow(
     val detail: String,
     val state: PowStepState,
     val repeats: Int = 1,
+    val attempts: List<String> = emptyList(),
 )
 
 /** Maps raw engine steps to display rows and folds back-to-back repeats into one row. */
@@ -1430,7 +1431,7 @@ private fun powStepRows(steps: List<com.uacspoofer.mobile.engine.pow.PowStep>, p
         if (last != null && last.title == copy.title && last.detail == copy.detail) {
             rows[rows.lastIndex] = last.copy(state = step.state, repeats = last.repeats + 1)
         } else {
-            rows += PowStepRow(copy.title, copy.detail, step.state)
+            rows += PowStepRow(copy.title, copy.detail, step.state, attempts = step.sniAttempts.orEmpty())
         }
     }
     return rows
@@ -1438,6 +1439,7 @@ private fun powStepRows(steps: List<com.uacspoofer.mobile.engine.pow.PowStep>, p
 
 @Composable
 private fun PowStepLine(row: PowStepRow, persian: Boolean, font: androidx.compose.ui.text.font.FontFamily?) {
+    var expanded by remember(row.attempts.isNotEmpty()) { mutableStateOf(false) }
     val titleColor = when (row.state) {
         PowStepState.DONE -> UacColors.TextPrimary.copy(alpha = 0.88f)
         PowStepState.FAILED -> UacColors.TextPrimary.copy(alpha = 0.88f)
@@ -1505,6 +1507,23 @@ private fun PowStepLine(row: PowStepRow, persian: Boolean, font: androidx.compos
                 textAlign = TextAlign.Start,
                 style = direction,
             )
+            if (row.attempts.isNotEmpty()) {
+                val count = row.attempts.size
+                Text(
+                    text = if (persian) "تلاش‌های ناموفق ($count)" else "Failed attempts ($count)",
+                    modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 6.dp),
+                    color = UacColors.ConnectedGreen,
+                    fontSize = 12.sp,
+                    fontFamily = font,
+                )
+                if (expanded) {
+                    Text(
+                        text = row.attempts.joinToString("\n") { homeLtr(it) },
+                        fontSize = 12.sp,
+                        color = UacColors.TextSecondary,
+                    )
+                }
+            }
             if (row.detail.isNotBlank()) {
                 Text(
                     text = homeLtr(row.detail),
@@ -1551,6 +1570,16 @@ private fun psiphonRoute(label: String): String = when {
 }
 
 private fun stageLabel(text: String, persian: Boolean): PowStepCopy {
+    if (text.startsWith("sni_")) {
+        val title = when (text.substringBefore(' ')) {
+            "sni_manual" -> if (persian) "SNI انتخابی شما" else "Manual SNI"
+            "sni_ready" -> if (persian) "پاسخ وب تأیید شد" else "Web check passed"
+            "sni_failed" -> if (persian) "انتخاب خودکار SNI ناموفق بود" else "Automatic SNI selection failed"
+            "sni_retry" -> if (persian) "بررسی گزینهٔ بعدی" else "Trying next SNI"
+            else -> if (persian) "بررسی خودکار SNI" else "Checking SNI"
+        }
+        return PowStepCopy(title, text.substringAfter(' ', ""))
+    }
     PowStatusCopy.h3ScanStage(persian, text)?.let { return PowStepCopy(it) }
     if (!persian) {
         return when {

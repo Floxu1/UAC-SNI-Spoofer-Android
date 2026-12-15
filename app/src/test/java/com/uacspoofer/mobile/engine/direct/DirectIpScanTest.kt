@@ -14,6 +14,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectIpScanTest {
+    @Test fun directSniReflectsOnlyCurrentScan() {
+        val log = "Direct IP scan 4\nDirect SNI selected before.test\nDirect IP scan 3\nDirect SNI example.net 2/4 80 ms"
+        assertNull(DirectIpScan.selectedSni(log))
+        assertEquals("example.net 2/4 80 ms", DirectIpScan.fromNativeLog(log)?.sniCheck)
+        val done = "$log\nDirect SNI example.net 4/4 87 ms\nDirect SNI selected example.net"
+        assertEquals("example.net", DirectIpScan.selectedSni(done))
+        assertEquals("example.net", DirectIpScan.fromNativeLog(done)?.chosenSni)
+        assertEquals("example.net 4/4 87 ms", DirectIpScan.fromNativeLog(done)?.sniCheck)
+    }
+
     @Test fun `retry can recover selected IP after the scan header rolls out of the log`() {
         val log = """
             Direct IP 192.0.2.1:443 range selected 67

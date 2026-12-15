@@ -624,6 +624,18 @@ private fun DirectConnectDetails(
                                 }
                             }
                             if (scan != null) {
+                                val sni = scan.sniCheck ?: scan.chosenSni
+                                if (sni != null) {
+                                    item("direct-sni") {
+                                        val label = when {
+                                            scan.chosenSni == null -> homeText("Checking SNI", "بررسی خودکار SNI")
+                                            scan.sniCheck == null -> homeText("Manual SNI", "SNI دستی")
+                                            else -> homeText("Automatic SNI", "SNI خودکار")
+                                        }
+                                        Text(label + "  " + homeLtr(sni), color = UacColors.TextPrimary,
+                                            fontSize = 12.sp, fontFamily = font)
+                                    }
+                                }
                                 item("ip-count") {
                                     DirectScanSummary(scan, scanning, showChecks, font, accent) { showChecks = !showChecks }
                                 }

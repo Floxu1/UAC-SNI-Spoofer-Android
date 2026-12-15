@@ -786,6 +786,9 @@ class PowConnectionCoordinator(
         val event = runCatching { JSONObject(json) }.getOrNull() ?: return
         when (event.optString("type")) {
             "status" -> when (event.optString("status")) {
+                "sni_check", "sni_ready", "sni_retry", "sni_failed", "sni_manual" -> if (!stopRequested.get()) {
+                    PowStatusStore.sni(event.optString("status"), event.optString("detail", ""))
+                }
                 "connected" -> if (!stopRequested.get()) masquePath.reportReady()
                 "starting", "connecting" -> masquePath.reportUnavailable()
                 "masque_peer_selected" -> masquePeerSelectedAtMs = SystemClock.elapsedRealtime()
@@ -829,6 +832,7 @@ class PowConnectionCoordinator(
         retune: Boolean = false,
         chainPort: Int = PowCoreConfig.CHAIN_SOCKS_PORT,
         forcedPeer: String? = null,
+        expectedNetwork: String? = null,
     ): String? {
         val mci = PowCoreConfig.usesMciFirewall(appContext, currentSettings)
         val plan = PowCoreConfig.outerPlan(currentSettings, mci)
@@ -914,9 +918,11 @@ class PowConnectionCoordinator(
             val h2Network = if (protocol == "masque" && plan.masqueTransport == "h2") {
                 runCatching { h2NetworkResolver.capture() }.getOrNull()?.takeIf { it.networkHandle >= 0 }
             } else null
-            val config = if (forcedPeer == null && h2Network == null) baseConfig else JSONObject(baseConfig).apply {
+            val networkKey = h2Network?.powStorageKey()
+            if (expectedNetwork != null && networkKey != expectedNetwork) return null
+            var config = if (forcedPeer == null && networkKey == null) baseConfig else JSONObject(baseConfig).apply {
                 forcedPeer?.let { put("forced_peer", it) }
-                h2Network?.let { put("pow_h2_network", it.exactStorageKey()) }
+                networkKey?.let { put("pow_h2_network", it) }
             }.toString()
             val prepared = try {
                 Result.success(AetherNative.prepareCancellable(config))
@@ -933,6 +939,18 @@ class PowConnectionCoordinator(
                 )
                 if (!stopOuterLeg()) return null
                 continue
+            }
+            if (protocol == "masque" && plan.masqueTransport == "h2") {
+                val latestKey = runCatching { h2NetworkResolver.capture().powStorageKey() }.getOrNull()
+                if (latestKey != networkKey) {
+                    if (expectedNetwork != null) {
+                        stopOuterLeg()
+                        return null
+                    }
+                    config = JSONObject(baseConfig).apply {
+                        latestKey?.let { put("pow_h2_network", it) }
+                    }.toString()
+                }
             }
             val generation = sessionGeneration.get()
             val thread = Thread({
@@ -1112,14 +1130,16 @@ class PowConnectionCoordinator(
         // Keep the actual connected country's scope identical for every trial.
         val country = JSONObject(lastPsiphonConfig).optString("EgressRegion").ifBlank { null }
         val memory = appContext.getSharedPreferences("pow_startup_download_v1", Context.MODE_PRIVATE)
-        val key = "${PowNetworkScoreboard.networkKey(appContext)}|${currentSettings.exitCountryCode}|${currentSettings.masqueIpVersion}|${currentSettings.h2Fingerprint}|${currentSettings.masqueH2Sni}"
+        val network = runCatching { h2NetworkResolver.capture().powStorageKey() }.getOrNull() ?: return
+        val key = "$network|${currentSettings.exitCountryCode}|${currentSettings.masqueIpVersion}|${currentSettings.h2Fingerprint}|${currentSettings.masqueH2Sni}"
         val remembered = runCatching {
             val entry = JSONObject(memory.getString(key, "")!!)
             if (System.currentTimeMillis() - entry.getLong("at") !in 0..PowStartupSpeedPicker.MEMORY_TTL_MS) null
             else PowStartupSpeedPicker.Route(entry.getString("peer"), entry.getString("strategy"))
         }.getOrNull()
         val candidates = PowStartupSpeedPicker.candidates(
-            initial, PowCoreConfig.cleanH2Peers(appContext), activeLadder().map { it.name }, remembered,
+            initial, PowCoreConfig.networkPeers(PowCoreConfig.historyFile(appContext.filesDir, network)),
+            activeLadder().map { it.name }, remembered,
         )
         if (candidates.isEmpty()) return
         // Separate datastores retain each candidate's Psiphon server affinity.
@@ -1142,7 +1162,7 @@ class PowConnectionCoordinator(
             initial = initial,
             candidates = candidates,
             now = SystemClock::elapsedRealtime,
-            activate = { route, budget -> activateStartupRoute(route, configs.getValue(route), budget) },
+            activate = { route, budget -> activateStartupRoute(route, configs.getValue(route), budget, network) },
             measure = {
                 coroutineContext.ensureActive()
                 if (stopRequested.get()) throw CancellationException("Session stopped")
@@ -1153,7 +1173,7 @@ class PowConnectionCoordinator(
             },
             report = { AppLogRepository.info(LogSource.POW, "Startup download pick: $it") },
         )
-        if (choice.sample != null) {
+        if (choice.sample != null && runCatching { h2NetworkResolver.capture().powStorageKey() }.getOrNull() == network) {
             memory.edit().putString(key, JSONObject().put("peer", choice.route.peer)
                 .put("strategy", choice.route.strategy).put("at", System.currentTimeMillis())
                 .put("bits_per_second", choice.sample.bitsPerSecond).toString()).apply()
@@ -1166,6 +1186,7 @@ class PowConnectionCoordinator(
         route: PowStartupSpeedPicker.Route,
         routeConfig: String,
         budgetMs: Long,
+        network: String,
     ): Boolean {
         return withTimeoutOrNull(budgetMs) {
             coroutineContext.ensureActive()
@@ -1183,7 +1204,7 @@ class PowConnectionCoordinator(
                 PowPathMemory.parseTomlPeer(PowCoreConfig.lastconnPath(appContext).readText())
             }.getOrNull()
             if (!AetherNative.isReady() || livePeer != route.peer) {
-                if (raiseOuterLeg(silent = true, forcedPeer = route.peer) == null) return@withTimeoutOrNull false
+                if (raiseOuterLeg(silent = true, forcedPeer = route.peer, expectedNetwork = network) == null) return@withTimeoutOrNull false
                 val actual = runCatching {
                     PowPathMemory.parseTomlPeer(PowCoreConfig.lastconnPath(appContext).readText())
                 }.getOrNull()
@@ -2566,7 +2587,8 @@ class PowConnectionCoordinator(
             } else {
                 withRetuneHunt {
                     raiseOuterLeg(
-                        discovery = PowCoreConfig.DISCOVERY_FRESH,
+                        discovery = if (reason.startsWith("sim-switch:")) PowCoreConfig.DISCOVERY_CACHE
+                            else PowCoreConfig.DISCOVERY_FRESH,
                         scanMode = PowCoreConfig.SCAN_TURBO,
                         silent = true,
                         retune = true,

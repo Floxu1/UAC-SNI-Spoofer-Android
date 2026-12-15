@@ -8,6 +8,9 @@ package com.uacspoofer.mobile.engine.direct
 
 import android.net.VpnService
 import com.uacspoofer.mobile.engine.pow.OobKeyFetch
+import com.uacspoofer.mobile.engine.pow.PowEngineSettings
+import com.uacspoofer.mobile.settings.SniCatalog
+import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import android.os.SystemClock
@@ -115,7 +118,7 @@ internal class DirectWireGuard(private val service: VpnService) {
         if (verified != null) {
             val (original, peer, options) = verified
             val current = captureNetwork()
-            if (current != null && original.isSameUnderlyingNetwork(current) && original.key == current.key) {
+            if (current != null && original.isSameUnderlyingNetwork(current) && original.powStorageKey() == current.powStorageKey()) {
                 runCatching { DirectH2Profiles.save(service, current, "direct", peer, options) }
                     .onSuccess {
                         AppLogRepository.debug(LogSource.XRAY, "Direct learned H2 route: peer=$peer payload_verified=true")
@@ -154,10 +157,11 @@ internal class DirectWireGuard(private val service: VpnService) {
         val startedAt = SystemClock.elapsedRealtime()
         val network = captureNetwork()
         if (remembered != null) {
-            check(remembered.networkKey == network?.exactStorageKey()) { "Network changed before trying verified H2 route" }
+            check(remembered.networkKey == network?.powStorageKey()) { "Network changed before trying verified H2 route" }
         }
-        val preferredPeer = if (settings.learnRoutes && remembered == null && scanMode != DirectScanMode.DEEP)
-            DirectH2Profiles.find(service, network, excludedCarrierIp)?.peer else null
+        val learned = remembered ?: if (settings.learnRoutes && scanMode != DirectScanMode.DEEP)
+            DirectH2Profiles.find(service, network, excludedCarrierIp) else null
+        val preferredPeer = learned?.peer
         // Public H2 seed already shipped in Aether's MASQUE_SEEDS. Full discovery runs alongside it.
         val warmPeer = preferredPeer ?: if (androidBootstrap) "162.159.199.2:443" else null
         AppLogRepository.info(
@@ -188,6 +192,13 @@ internal class DirectWireGuard(private val service: VpnService) {
             .put("protocol", "masque")
             .put("masque_transport", "h2")
             .put("direct_h2_sni", settings.masqueH2Sni)
+            .apply {
+                if (settings.masqueH2Sni == PowEngineSettings.MASQUE_SNI_AUTO) {
+                    put("pow_h2_candidates", JSONArray(SniCatalog.all))
+                    learned?.settings?.optString("direct_verified_sni")?.takeIf { it in SniCatalog.all }
+                        ?.let { put("pow_h2_sni", it) }
+                }
+            }
             .put("scan_mode", scanMode.id)
             .put("direct_retry_skip_ip", excludedCarrierIp)
             .put("direct_preferred_peer", warmPeer)
@@ -250,7 +261,9 @@ internal class DirectWireGuard(private val service: VpnService) {
             }
             val peer = DirectIpScan.selectedCarrierIp(lastLog)
             if (peer != null && network != null) {
-                pendingVerification = Triple(network, peer, JSONObject(config.toString()).put("direct_android_identity", carrier.name == "android-carrier.toml"))
+                val verified = JSONObject(config.toString()).put("direct_android_identity", carrier.name == "android-carrier.toml")
+                DirectIpScan.selectedSni(lastLog)?.let { verified.put("direct_verified_sni", it) }
+                pendingVerification = Triple(network, peer, verified)
             }
             AppLogRepository.success(
                 LogSource.XRAY,

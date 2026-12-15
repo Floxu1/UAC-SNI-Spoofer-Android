@@ -38,7 +38,7 @@ internal object DirectH2Profiles {
     fun rememberPow(context: Context, original: NetworkFingerprint, config: String, log: String) {
         runCatching {
             val current = NetworkFingerprintResolver(context).capture()
-            if (!original.isSameUnderlyingNetwork(current) || original.key != current.key) return
+            if (!original.isSameUnderlyingNetwork(current) || original.powStorageKey() != current.powStorageKey()) return
             val options = JSONObject(config)
             if (options.optString("masque_transport") != "h2") return
             val logged = log.lineSequence().lastOrNull { it.startsWith(SAVED_PEER) }
@@ -53,19 +53,23 @@ internal object DirectH2Profiles {
     fun save(context: Context, network: NetworkFingerprint, source: String, peer: String, options: JSONObject) {
         if (network.networkHandle < 0) return
         val normalized = ipv4H2Peer(peer) ?: return
+        val scope = network.powStorageKey() ?: return
         val entry = JSONObject()
-            .put("network", network.exactStorageKey())
+            .put("network", scope)
             .put("at", System.currentTimeMillis())
             .put("peer", normalized)
             .put("settings", JSONObject().apply {
                 h2Keys.forEach { key -> options.opt(key)?.let { put(key, it) } }
-                if (source == "direct") put("direct_android_identity", options.optBoolean("direct_android_identity"))
+                if (source == "direct") {
+                    put("direct_android_identity", options.optBoolean("direct_android_identity"))
+                    options.opt("direct_verified_sni")?.let { put("direct_verified_sni", it) }
+                }
             })
         val preferences = prefs(context)
-        val key = if (source == "direct") "direct/" + network.exactStorageKey() else source
+        val key = "$source/$scope"
         val edit = preferences.edit()
-        if (source == "direct" && !preferences.contains(key)) {
-            val direct = preferences.all.filterKeys { it.startsWith("direct/") }
+        if (!preferences.contains(key)) {
+            val direct = preferences.all.filterKeys { it.startsWith("$source/") }
             if (direct.size >= 16) {
                 direct.minByOrNull { runCatching { JSONObject(it.value.toString()).getLong("at") }.getOrDefault(0L) }
                     ?.let { edit.remove(it.key) }
@@ -74,17 +78,19 @@ internal object DirectH2Profiles {
         edit.putString(key, entry.toString()).apply()
     }
 
-    fun find(context: Context, network: NetworkFingerprint?, excludedIp: String?): Profile? {
+    fun find(context: Context, network: NetworkFingerprint?, excludedIp: String?, pow: Boolean = false): Profile? {
         if (network == null || network.networkHandle < 0) return null
         val preferences = prefs(context)
-        for (key in listOf("direct/" + network.exactStorageKey(), "direct")) {
+        val scope = network.powStorageKey() ?: return null
+        val keys = if (pow) listOf("pow/$scope") else listOf("direct/$scope", "direct")
+        for (key in keys) {
             val source = key.substringBefore('/')
             val entry = runCatching { JSONObject(preferences.getString(key, null) ?: "") }
                 .getOrNull() ?: continue
             val verifiedAt = entry.optLong("at")
             val networkKey = entry.optString("network")
             val age = System.currentTimeMillis() - verifiedAt
-            if (age !in 0..MAX_AGE_MS || networkKey != network.exactStorageKey()) continue
+            if (age !in 0..MAX_AGE_MS || networkKey != scope) continue
             val peer = ipv4H2Peer(entry.optString("peer")) ?: continue
             if (peer.substringBefore(':') == excludedIp) continue
             val settings = entry.optJSONObject("settings") ?: continue
@@ -98,6 +104,10 @@ internal object DirectH2Profiles {
         val p = prefs(context)
         val saved = runCatching { JSONObject(p.getString("direct", "") ?: "") }.getOrNull()
         val edit = p.edit().remove("direct/$networkKey")
+        val current = runCatching { NetworkFingerprintResolver(context).capture() }.getOrNull()
+        if (current?.exactStorageKey() == networkKey) {
+            current.powStorageKey()?.let { edit.remove("direct/$it") }
+        }
         if (saved?.optString("network") == networkKey) edit.remove("direct")
         edit.apply()
         val retry = context.getSharedPreferences("direct_h2_startup", Context.MODE_PRIVATE)

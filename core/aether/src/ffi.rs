@@ -126,6 +126,8 @@ struct NativeStartOptions {
     masque_transport: String,
     pow_h2_sni: Option<String>,
     pow_h2_network: Option<String>,
+    #[serde(default)]
+    pow_h2_candidates: Vec<String>,
     #[cfg(feature = "pow-diagnostics")]
     pow_diagnostic_round: Option<u8>,
     tls_curve_preset: String,
@@ -198,6 +200,7 @@ impl Default for NativeStartOptions {
             masque_transport: "h3".into(),
             pow_h2_sni: None,
             pow_h2_network: None,
+            pow_h2_candidates: Vec::new(),
             #[cfg(feature = "pow-diagnostics")]
             pow_diagnostic_round: None,
             tls_curve_preset: "chrome".into(),
@@ -270,6 +273,7 @@ impl TryFrom<NativeStartOptions> for StartOptions {
         options.masque_transport = MasqueTransport::parse(&value.masque_transport);
         options.pow_h2_sni = value.pow_h2_sni;
         options.pow_h2_network = value.pow_h2_network;
+        options.pow_h2_candidates = value.pow_h2_candidates;
         #[cfg(feature = "pow-diagnostics")]
         { options.pow_diagnostic_round = value.pow_diagnostic_round; }
         options.tls_curve_preset = TlsCurvePreset::parse(&value.tls_curve_preset);
@@ -392,6 +396,10 @@ unsafe fn options_from_json(json: *const c_char) -> Result<StartOptions, String>
     let json = unsafe { CStr::from_ptr(json) }
         .to_str()
         .map_err(|error| format!("configuration is not UTF-8: {error}"))?;
+    decode_options(json)
+}
+
+pub(crate) fn decode_options(json: &str) -> Result<StartOptions, String> {
     serde_json::from_str::<NativeStartOptions>(json)
         .map_err(|error| error.to_string())
         .and_then(StartOptions::try_from)

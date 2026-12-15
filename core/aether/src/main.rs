@@ -23,6 +23,10 @@ use crate::{
     socks, sysprofile, tls, tun, wg_prober, wireguard, zerotrust,
 };
 
+#[cfg(feature = "pow")]
+#[path = "sni_probe.rs"]
+mod sni_probe;
+
 const TUNNEL_MTU: usize = 1280;
 pub const INNER_MTU: usize = 1200;
 const DEFAULT_CONFIG: &str = "aether.toml";
@@ -60,6 +64,7 @@ pub struct StartOptions {
     pub masque_transport: MasqueTransport,
     pub pow_h2_sni: Option<String>,
     pub pow_h2_network: Option<String>,
+    pub pow_h2_candidates: Vec<String>,
     #[cfg(feature = "pow-diagnostics")]
     pub(crate) pow_diagnostic_round: Option<u8>,
     pub h2_carrier_peer: Option<SocketAddr>,
@@ -213,6 +218,7 @@ impl StartOptions {
             masque_transport: MasqueTransport::H3,
             pow_h2_sni: None,
             pow_h2_network: None,
+            pow_h2_candidates: Vec::new(),
             #[cfg(feature = "pow-diagnostics")]
             pow_diagnostic_round: None,
             h2_carrier_peer: None,
@@ -1174,7 +1180,11 @@ impl CleanH2List {
 }
 
 fn read_clean_h2(config_path: &str) -> CleanH2List {
-    fs::read(clean_h2_path(config_path)).ok()
+    read_h2_file(&clean_h2_path(config_path))
+}
+
+fn read_h2_file(path: &str) -> CleanH2List {
+    fs::read(path).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
@@ -1193,7 +1203,10 @@ fn write_clean_h2(config_path: &str, peers: &[SocketAddr]) {
 }
 
 fn write_clean_h2_list(config_path: &str, list: &CleanH2List) {
-    let path = clean_h2_path(config_path);
+    write_h2_file(&clean_h2_path(config_path), list);
+}
+
+fn write_h2_file(path: &str, list: &CleanH2List) {
     if let Some(parent) = Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
             let _ = fs::create_dir_all(parent);
@@ -1294,7 +1307,7 @@ fn pow_h2_snis(raw: &str) -> Result<Vec<String>> {
     let raw = raw.trim();
     let name = raw.strip_suffix('.').unwrap_or(raw).to_ascii_lowercase();
     if name == "auto" {
-        return Ok(["chatgpt.com", POW_H2_SERVICE_SNI].map(str::to_owned).into());
+        return Ok(["chess.com", "chatgpt.com", POW_H2_SERVICE_SNI].map(str::to_owned).into());
     }
     let valid = name.len() <= 253 && name.rsplit_once('.').is_some_and(|(_, last)| {
         last.bytes().any(|byte| byte.is_ascii_alphabetic())
@@ -1310,31 +1323,88 @@ fn pow_h2_snis(raw: &str) -> Result<Vec<String>> {
     }
 }
 
+fn deferred_pow_sni(name: &str) -> bool {
+    name.contains("cloudflare") || name.ends_with(".ir")
+}
+
+fn order_pow_snis(names: &mut [String], saved: Option<&str>) {
+    names.sort_by_key(|name| {
+        if name == "chess.com" {
+            0
+        } else if deferred_pow_sni(name) {
+            3
+        } else if Some(name.as_str()) == saved {
+            1
+        } else {
+            2
+        }
+    });
+}
+
+#[cfg(feature = "direct-support")]
+pub fn direct_auto_names(options: &StartOptions) -> Result<Vec<String>> {
+    let mut names = pow_h2_snis("auto")?;
+    for candidate in options.pow_h2_candidates.iter().take(128) {
+        if let Ok(valid) = pow_h2_snis(candidate) {
+            if valid.len() == 1 && !names.contains(&valid[0]) {
+                names.extend(valid);
+            }
+        }
+    }
+    order_pow_snis(&mut names, options.pow_h2_sni.as_deref());
+    Ok(names)
+}
+
+#[cfg(feature = "direct-support")]
+pub async fn check_direct_web(stack: &netstack::StackHandle, name: &str) -> Result<()> {
+    let mut total = Duration::ZERO;
+    for passed in 1..=4 {
+        if passed > 1 {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+        }
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(6), crate::tunnelping::http_probe(stack))
+            .await.map_err(|_| AetherError::Other("Direct web check timed out".into()))??;
+        total += started.elapsed();
+        crate::ffi::record_log(format!("Direct SNI {name} {passed}/4 {} ms", total.as_millis() / passed));
+    }
+    Ok(())
+}
+
 fn pow_h2_network(options: &StartOptions) -> Option<&str> {
     options.pow_h2_network.as_deref().filter(|key| {
         key.len() == 20 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
+fn pow_h2_history(options: &StartOptions) -> Option<(&str, String)> {
+    let network = pow_h2_network(options)?;
+    let path = Path::new(&options.config_path).with_file_name("pow-h2-networks")
+        .join(format!("{network}.json"));
+    Some((network, path.to_string_lossy().into_owned()))
+}
+
 fn remember_pow_h2_route(options: &StartOptions, route: PowH2Route) {
-    let mut list = read_clean_h2(&options.config_path);
-    if let Some(network) = pow_h2_network(options) {
-        list.remember_route(network, &route);
-    }
+    let Some((network, path)) = pow_h2_history(options) else { return };
+    let mut list = read_h2_file(&path);
+    list.remember_route(network, &route);
     let peer = route.peer.to_string();
     list.peers.retain(|saved| saved != &peer);
     list.peers.insert(0, peer);
     list.peers.truncate(16);
-    write_clean_h2_list(&options.config_path, &list);
+    write_h2_file(&path, &list);
 }
 
 fn forget_pow_h2_route(options: &StartOptions, route: &PowH2Route) {
-    let Some(network) = pow_h2_network(options) else { return };
-    let mut list = read_clean_h2(&options.config_path);
+    let Some((network, path)) = pow_h2_history(options) else { return };
+    let mut list = read_h2_file(&path);
     let count = list.routes.len();
     list.routes.retain(|(key, saved)| key != network || saved != route);
     if list.routes.len() != count {
-        write_clean_h2_list(&options.config_path, &list);
+        if !list.routes.iter().any(|(_, saved)| saved.peer == route.peer) {
+            list.peers.retain(|peer| peer != &route.peer.to_string());
+        }
+        write_h2_file(&path, &list);
     }
 }
 
@@ -2224,18 +2294,28 @@ async fn run_pow_h2(
     masque_h2::use_extended_connect(false);
     let forced = masque_h2::h2_peer_override().or(options.forced_peer).map(masque_h2::h2_peer);
     let saved_only = options.endpoint_discovery == EndpointDiscovery::CleanOnly;
+    let auto = names.len() > 1;
+    let mut names = names.to_vec();
+    if auto {
+        for raw in options.pow_h2_candidates.iter().take(128) {
+            if let Ok(mut validated) = pow_h2_snis(raw) {
+                if validated.len() == 1 && !names.contains(&validated[0]) {
+                    names.push(validated.remove(0));
+                }
+            }
+        }
+    }
     let mut warm = VecDeque::new();
     if forced.is_some() || options.endpoint_discovery != EndpointDiscovery::Fresh {
-        let memory = read_clean_h2(&options.config_path);
-        let use_legacy_peers = saved_only || memory.routes.is_empty();
+        let memory = pow_h2_history(options)
+            .map(|(_, path)| read_h2_file(&path)).unwrap_or_default();
         let saved = pow_h2_network(options)
-            .and_then(|key| memory.saved_route(key, names))
+            .and_then(|key| memory.saved_route(key, &names))
             .filter(|route| forced.map_or_else(|| masque_ip_ok(&route.peer), |peer| route.peer == peer));
-        if let Some(route) = &saved {
-            warm.push_back(route.clone());
+        if auto {
+            order_pow_snis(&mut names, saved.as_ref().map(|route| route.sni.as_str()));
         }
         let cached_peers = memory.peers.into_iter()
-            .filter(|_| use_legacy_peers)
             .filter_map(|peer| peer.parse::<SocketAddr>().ok())
             .filter(masque_ip_ok);
         let fallback_limit = if saved_only { 16 } else { 1 };
@@ -2244,25 +2324,39 @@ async fn run_pow_h2(
                 .take(fallback_limit).collect()
         });
         for peer in peers {
-            if saved.is_some() && forced.is_none() && !saved_only {
-                break;
-            }
-            for name in names {
+            let limit = if forced.is_some() || saved_only { names.len() } else { 2 };
+            for name in names.iter().take(limit) {
                 let route = PowH2Route { peer, sni: name.clone() };
                 if !warm.contains(&route) {
                     warm.push_back(route);
                 }
             }
         }
+        if auto && saved_only {
+            warm.make_contiguous().sort_by_key(|route| deferred_pow_sni(&route.sni));
+        }
+    } else if auto {
+        order_pow_snis(&mut names, None);
     }
 
     crate::ffi::record_log(format!("MASQUE H2: {} SNI candidates", names.len()));
+    if !auto {
+        crate::ffi::emit_status("sni_manual", Some(names[0].clone()));
+    }
+    let original = names.clone();
+    let mut rejected = HashSet::new();
     let mut excluded = HashMap::<SocketAddr, HashSet<String>>::new();
     let mut certificate_rounds = 0;
     prober::reset_identity_rejections();
     loop {
         let mut selected = None;
         while let Some(route) = warm.pop_front() {
+            if rejected.contains(&route.sni) {
+                continue;
+            }
+            if auto {
+                crate::ffi::emit_status("sni_check", Some(route.sni.clone()));
+            }
             crate::ffi::record_log(format!("Trying saved H2 route {} with SNI {}", route.peer, route.sni));
             let mut cfg = saved_h2_config(&identity, route.peer);
             cfg.sni.clone_from(&route.sni);
@@ -2283,6 +2377,13 @@ async fn run_pow_h2(
 
         let mut auth_rejections = prober::identity_rejections();
         if selected.is_none() && forced.is_none() && !saved_only {
+            if auto {
+                names.retain(|name| !rejected.contains(name));
+                if names.is_empty() {
+                    return Err(AetherError::NoCleanEndpoint);
+                }
+                crate::ffi::emit_status("sni_check", Some(names[0].clone()));
+            }
             let probe = prober::MasqueProbe {
                 sni: names[0].clone(),
                 authority: quic::default_authority().to_string(),
@@ -2297,7 +2398,7 @@ async fn run_pow_h2(
                 local_ipv4: parse_local_v4(&identity.ipv4),
             };
             let scanned = prober::hunt_pow_h2_gateway(
-                &probe, options.scan_mode, assigned_masque_peer(&identity), names, &excluded,
+                &probe, options.scan_mode, assigned_masque_peer(&identity), &names, &excluded,
             ).await;
             auth_rejections += prober::identity_rejections();
             match scanned {
@@ -2331,6 +2432,9 @@ async fn run_pow_h2(
             continue;
         };
         crate::ffi::record_log(format!("Selected {} (SNI {})", route.peer, route.sni));
+        if auto {
+            crate::ffi::emit_status("sni_check", Some(format!("{} · 0/4", route.sni)));
+        }
         crate::ffi::emit_status("masque_peer_selected", None);
         let started_at = std::time::Instant::now();
         let result = run_masque_tunnel(
@@ -2342,6 +2446,15 @@ async fn run_pow_h2(
         let error = result.err().unwrap_or_else(|| AetherError::Masque("tunnel closed".into()));
         crate::ffi::record_log(format!("MASQUE H2 {} (SNI {}) ended: {error}", route.peer, route.sni));
         crate::ffi::emit_status("connecting", Some(format!("MASQUE H2 path interrupted: {error}")));
+        if auto {
+            if was_ready {
+                names.clone_from(&original);
+                rejected.clear();
+            } else {
+                rejected.insert(route.sni.clone());
+                crate::ffi::emit_status("sni_retry", Some(route.sni.clone()));
+            }
+        }
         if was_ready {
             certificate_rounds = 0;
             excluded.clear();
@@ -2407,7 +2520,12 @@ async fn run_masque(
     }
     if use_aether_consumer_h2_pool(options) {
         if let Some(raw) = &options.pow_h2_sni {
-            return run_pow_h2(identity, options, &lastconn_path, &pow_h2_snis(raw)?).await;
+            let names = pow_h2_snis(raw)?;
+            let result = run_pow_h2(identity, options, &lastconn_path, &names).await;
+            if result.is_err() && names.len() > 1 {
+                crate::ffi::emit_status("sni_failed", None);
+            }
+            return result;
         }
     }
 
@@ -3306,6 +3424,8 @@ async fn run_masque_tunnel(
     pow_h2_sni: Option<&str>,
 ) -> Result<()> {
     let experimental_h3 = options.masque_transport.verifies_h3_payload();
+    let auto_sni = pow_h2_sni.filter(|_| cfg!(feature = "pow") && options.tun_fd.is_none()
+        && options.pow_h2_sni.as_deref().is_some_and(|s| s.trim().trim_end_matches('.').eq_ignore_ascii_case("auto")));
     let (chans, internals) = quic::channels();
     let cfg = masque_quic_config(identity, peer, ech, options);
 
@@ -3337,7 +3457,7 @@ async fn run_masque_tunnel(
             inbound_rx,
             outbound_tx,
         )?;
-        if experimental_h3 {
+        if experimental_h3 || auto_sni.is_some() {
             probe_stack = Some(stack.clone());
         }
         let bridge_stack = stack.clone();
@@ -3376,11 +3496,13 @@ async fn run_masque_tunnel(
             expected_pins: Vec::new(),
         };
         log::info!("[+] MASQUE transport: HTTP/2 (TCP) to {}", h2cfg.peer);
-        tokio::spawn(masque_h2::run(
+        tokio::spawn(masque_h2::run_with_readiness(
             h2cfg,
             internals,
             Some(addr_tx),
             Some(ready_tx),
+            auto_sni.is_none(),
+            None,
         ))
     } else {
         log::info!("[+] MASQUE transport: HTTP/3 (QUIC) to {}", peer);
@@ -3413,6 +3535,15 @@ async fn run_masque_tunnel(
             }
         }
 
+        #[cfg(feature = "pow")]
+        if let Some(name) = auto_sni {
+            let stack = probe_stack.take().ok_or_else(|| AetherError::Other("Missing SNI probe stack".into()))?;
+            tokio::select! {
+                result = sni_probe::validate_active(&stack, name) => result?,
+                result = &mut tunnel_task => return Err(AetherError::Other(format!("Tunnel ended during SNI check: {result:?}"))),
+            }
+            crate::ffi::mark_ready();
+        }
         if let Some(stack) = probe_stack {
             tokio::select! {
                 result = crate::tunnelping::validate_h3_payload(&stack, peer) => { result?; }
@@ -4714,10 +4845,24 @@ fn spawn_masque_cache_refresh(probe: prober::MasqueProbe, cache_path: Option<Str
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pow_auto_defers_cloudflare_and_ir_even_when_saved() {
+        for saved in [None, Some("cloudflareinsights.com"), Some("a.b.ir")] {
+            let mut names = ["chess.com", "first.net", "cloudflareinsights.com", "a.b.ir",
+                "fair.org", "www.cloudflarestatus.com", "ir.example.net", "cloudflare.ir"].map(str::to_owned);
+            order_pow_snis(&mut names, saved);
+            assert_eq!(names, ["chess.com", "first.net", "fair.org", "ir.example.net",
+                "cloudflareinsights.com", "a.b.ir", "www.cloudflarestatus.com", "cloudflare.ir"]);
+        }
+        let mut names = ["chess.com", "first.net", "site.ir", "saved.net"].map(str::to_owned);
+        order_pow_snis(&mut names, Some("saved.net"));
+        assert_eq!(names, ["chess.com", "saved.net", "first.net", "site.ir"]);
+    }
+
+    #[test]
     fn pow_h2_auto_uses_alternatives_and_validates_manual_names() {
         assert_eq!(
             pow_h2_snis("auto").unwrap(),
-            ["chatgpt.com", "consumer-masque.cloudflareclient.com"]
+            ["chess.com", "chatgpt.com", "consumer-masque.cloudflareclient.com"]
         );
         assert_eq!(pow_h2_snis(" CDNJS.Cloudflare.COM. ").unwrap(), ["cdnjs.cloudflare.com"]);
         for invalid in ["", "*.example.com", "192.0.2.1", "https://example.com", "bad..example.com", "bad\\.example.com", "-bad.example.com"] {

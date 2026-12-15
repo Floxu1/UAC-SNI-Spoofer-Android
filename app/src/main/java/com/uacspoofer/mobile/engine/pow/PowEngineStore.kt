@@ -45,9 +45,6 @@ class PowEngineStore private constructor(context: Context) {
     private val appContext = context.applicationContext
 
     init {
-        if (!prefs.contains(KEY_MASQUE_H2_SNI)) {
-            prefs.edit().putString(KEY_MASQUE_H2_SNI, PowEngineSettings.MASQUE_SNI_CHATGPT).apply()
-        }
         // Toggles removed: force seamless/H2 speed features on for everyone.
         if (!prefs.getBoolean(KEY_ADV_ALWAYS_ON_MIGRATION, false)) {
             prefs.edit()
@@ -258,7 +255,7 @@ class PowEngineStore private constructor(context: Context) {
         socketProtectEnabled = prefs.getBoolean(KEY_SOCKET_PROTECT, true),
         h2Fingerprint = prefs.getString(KEY_H2_FINGERPRINT, PowEngineSettings.H2_FP_DEFAULT).orEmpty(),
         masqueIpVersion = prefs.getString(KEY_MASQUE_IP_VERSION, PowEngineSettings.MASQUE_IP_AUTO).orEmpty(),
-        masqueH2Sni = prefs.getString(KEY_MASQUE_H2_SNI, PowEngineSettings.MASQUE_SNI_CHATGPT).orEmpty(),
+        masqueH2Sni = prefs.getString(KEY_MASQUE_H2_SNI, PowEngineSettings.MASQUE_SNI_AUTO).orEmpty(),
     ).validated()
 
     private fun readLastConnect(): PowLastConnect {

@@ -207,7 +207,7 @@ pub fn load(path: &str) -> Result<Option<Identity>> {
     }
 }
 
-#[cfg(any(feature = "direct-support", feature = "pow-diagnostics"))]
+#[cfg(any(feature = "direct-support", feature = "pow"))]
 pub fn load_verified_masque_read_only(path: &str) -> Result<Identity> {
     let unusable = || AetherError::Other("Verified HTTP/2 identity is missing or invalid".into());
     let text = std::fs::read_to_string(path).map_err(|_| unusable())?;

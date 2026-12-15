@@ -8,6 +8,41 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal object SniCatalog {
     val initial = listOf(DEFAULT_MASQUE_SNI) + """
+        www.chatgpt.com
+        chat.openai.com
+        ws.chatgpt.com
+        android.chat.openai.com
+        tcr9i.chat.openai.com
+        chess.com
+        cloudflareinsights.com
+        grok.com
+        elsevier.com
+        qaraati.ir
+        iranva.ir
+        app.hubspot.com
+        masterwow.ir
+        ilovepdf.com
+        tgju.org
+        hcaptcha.com
+        github.com
+        sciencedirect.com
+        researchgate.net
+        hyundai.com
+        verizon.com
+        scopus.com
+        sourceforge.net
+        speedtest.net
+        npmjs.com
+        tandfonline.com
+        speedtest.org
+        yahoo.com
+        openai.com
+        uploadina.com
+        letsencrypt.org
+        moj.ir
+    """.trimIndent().lines()
+
+    private val previous = listOf(DEFAULT_MASQUE_SNI) + """
         openlibrary.org
         www.hcaptcha.com
         dash.cloudflare.com
@@ -87,11 +122,12 @@ internal object SniCatalog {
         jspm.dev
         cdn.materialdesignicons.com
     """.trimIndent().lines()
-    private val initialSet = initial.toSet()
+    val all = (initial + previous).distinct()
+    private val builtIn = all.toSet()
 
     fun parseManual(raw: String): Set<String> = raw.lineSequence()
         .mapNotNull { normalizeSniHostname(it.replace("\\.", ".")) }
-        .filterNot(initialSet::contains)
+        .filterNot(builtIn::contains)
         .toSet()
 }
 

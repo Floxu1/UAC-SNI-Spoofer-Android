@@ -6,8 +6,7 @@
 
 package com.uacspoofer.mobile.engine.direct
 
-import com.uacspoofer.mobile.engine.DEFAULT_MASQUE_SNI
-import com.uacspoofer.mobile.engine.normalizeSniHostname
+import com.uacspoofer.mobile.engine.pow.PowEngineSettings
 import com.uacspoofer.mobile.engine.pow.PowRegions
 
 enum class DirectExitProvider(val id: String) {
@@ -66,7 +65,7 @@ data class DirectEngineSettings(
     val domesticDns: String = DEFAULT_DOMESTIC_DNS,
     val openRung: Boolean = false,
     val openRungCountry: String = "",
-    val masqueH2Sni: String = DEFAULT_MASQUE_SNI,
+    val masqueH2Sni: String = PowEngineSettings.MASQUE_SNI_AUTO,
 ) {
     val requestedCountry: String get() = if (openRung) openRungCountry else when (exitProvider) {
         DirectExitProvider.AUTOMATIC -> ""
@@ -76,7 +75,7 @@ data class DirectEngineSettings(
     }
 
     fun validated(): DirectEngineSettings = copy(
-        masqueH2Sni = normalizeSniHostname(masqueH2Sni) ?: DEFAULT_MASQUE_SNI,
+        masqueH2Sni = PowEngineSettings.normalizeMasqueH2Sni(masqueH2Sni) ?: PowEngineSettings.MASQUE_SNI_AUTO,
         wireGuardOverDirect = wireGuardOverDirect || exitProvider != DirectExitProvider.AUTOMATIC,
         riseupCountry = PowRegions.normalize(riseupCountry),
         openRungCountry = PowRegions.normalize(openRungCountry),

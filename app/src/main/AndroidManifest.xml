@@ -56,6 +56,12 @@
         </activity>
 
         <service
+            android:name=".engine.sni.SniProbeService"
+            android:exported="false"
+            android:process=":sni_probe"
+            android:stopWithTask="true" />
+
+        <service
             android:name=".vpn.UacVpnService"
             android:exported="false"
             android:foregroundServiceType="specialUse"

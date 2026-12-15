@@ -5,6 +5,7 @@
 
 extern "C" {
 int aether_prepare_json(const char* json);
+int aether_sni_round(const char* json, void* context, int (*callback)(void*, const char*));
 int aether_zt_request_email_code(const char* team, const char* email);
 int aether_zt_confirm_email_code(const char* code);
 const char* aether_last_result();
@@ -82,10 +83,40 @@ int protect_socket(int fd) {
     return protected_socket ? 1 : 0;
 }
 
+struct ProbeSink {
+    JNIEnv* env;
+    jobject receiver;
+    jmethodID accept;
+};
+
+int probe_event(void* opaque, const char* json) {
+    const auto& sink = *static_cast<ProbeSink*>(opaque);
+    auto* env = sink.env;
+    if (env->ExceptionCheck()) return 0;
+    jstring event = json ? env->NewStringUTF(json) : nullptr;
+    if (env->ExceptionCheck()) return 0;
+    const jboolean active = env->CallBooleanMethod(sink.receiver, sink.accept, event);
+    if (event) env->DeleteLocalRef(event);
+    return !env->ExceptionCheck() && active;
+}
+
 jstring last_string(JNIEnv* env, const char* value) {
     return env->NewStringUTF(value == nullptr ? "" : value);
 }
 }  // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_uacspoofer_mobile_engine_sni_SniBridge_run(JNIEnv* env, jobject receiver, jstring request) {
+    const auto input = copy_jstring(env, request);
+    if (input.empty()) return -1;
+    jclass type = env->GetObjectClass(receiver);
+    if (!type) return -1;
+    auto accept = env->GetMethodID(type, "accept", "(Ljava/lang/String;)Z");
+    env->DeleteLocalRef(type);
+    if (!accept) return -1;
+    ProbeSink sink{env, receiver, accept};
+    return aether_sni_round(input.c_str(), &sink, probe_event);
+}
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_uacspoofer_mobile_engine_pow_AetherNative_nativePrepare(JNIEnv* env, jobject, jstring config) {

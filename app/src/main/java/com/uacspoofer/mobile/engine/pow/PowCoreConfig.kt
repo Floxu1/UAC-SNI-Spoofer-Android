@@ -1,6 +1,9 @@
 package com.uacspoofer.mobile.engine.pow
 
 import android.content.Context
+import com.uacspoofer.mobile.vpn.NetworkFingerprintResolver
+import com.uacspoofer.mobile.settings.SniCatalog
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -46,9 +49,6 @@ object PowCoreConfig {
         masqueCachePath(context),
         lastconnPath(context),
         goolLastconnPath(context),
-        // Saved clean H2 peers are tried BEFORE any scan and each verify can
-        // burn 6-8s. Leaving them after MASQUE/SIM death makes turbo retune
-        // spend its whole budget on 400/timeout edges and never raise outer.
         cleanH2File(context),
     )
 
@@ -60,14 +60,21 @@ object PowCoreConfig {
 
     fun cleanH2File(context: Context): File = File(context.filesDir, "uac-pow-clean-h2.json")
 
+    internal fun historyFile(directory: File, network: String): File {
+        require(network.length == 20 && network.all { it in '0'..'9' || it in 'a'..'f' })
+        return File(directory, "pow-h2-networks/$network.json")
+    }
+
     fun cleanH2Peers(context: Context): List<String> {
-        val file = cleanH2File(context)
-        if (!file.isFile) return emptyList()
-        val text = runCatching { file.readText() }.getOrDefault("")
-        val body = text.substringAfter("\"peers\"").substringAfter("[").substringBefore("]")
-        return body.split(',')
-            .map { it.trim().trim('"') }
-            .filter { it.contains('.') || it.contains(':') }
+        val network = runCatching { NetworkFingerprintResolver(context).capture().powStorageKey() }
+            .getOrNull() ?: return emptyList()
+        return networkPeers(historyFile(context.filesDir, network))
+    }
+
+    internal fun networkPeers(file: File): List<String> {
+        val peers = runCatching { JSONObject(file.readText()).optJSONArray("peers") }.getOrNull()
+            ?: return emptyList()
+        return (0 until peers.length()).map { peers.optString(it) }.filter { it.contains(':') }
     }
 
     fun chainOuterJson(
@@ -96,7 +103,11 @@ object PowCoreConfig {
             else -> plan.masqueTransport
         })
         if (protocol == "masque" && plan.masqueTransport == "h2") {
-            put("pow_h2_sni", settings.validated().masqueH2Sni)
+            val sni = settings.validated().masqueH2Sni
+            put("pow_h2_sni", sni)
+            if (sni == PowEngineSettings.MASQUE_SNI_AUTO) {
+                put("pow_h2_candidates", JSONArray(SniCatalog.all))
+            }
         }
         put("obfuscation_profile", obfuscationFor(settings, protocol, plan))
         put("retry_obfuscation_profiles", true)

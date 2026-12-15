@@ -9,9 +9,15 @@ import org.junit.Test
 class SniCatalogTest {
     @Test
     fun allInitialNamesAreValidAndUnique() {
-        assertEquals(79, SniCatalog.initial.size)
-        assertEquals(79, SniCatalog.initial.toSet().size)
+        assertEquals(33, SniCatalog.initial.size)
+        assertEquals(SniCatalog.initial.size, SniCatalog.initial.toSet().size)
+        assertEquals("www.chatgpt.com", SniCatalog.initial[1])
+        assertEquals("moj.ir", SniCatalog.initial.last())
         assertTrue(SniCatalog.initial.all { normalizeSniHostname(it) == it })
+        assertEquals(106, SniCatalog.all.size)
+        assertEquals(SniCatalog.initial, SniCatalog.all.take(33))
+        assertTrue("openlibrary.org" in SniCatalog.all)
+        assertTrue(SniCatalog.parseManual("chess.com\nOPENLIBRARY.ORG\nmoj.ir").isEmpty())
     }
 
     @Test
@@ -22,7 +28,9 @@ class SniCatalogTest {
 
     @Test
     fun directDefaultsToChatGptAndPreservesSavedHostnames() {
-        assertEquals("chatgpt.com", DirectEngineSettings.DEFAULT.validated().masqueH2Sni)
+        assertEquals("auto", DirectEngineSettings.DEFAULT.validated().masqueH2Sni)
+        assertEquals("auto", DirectEngineSettings(masqueH2Sni = " AUTO ").validated().masqueH2Sni)
+        assertEquals("chatgpt.com", DirectEngineSettings(masqueH2Sni = "chatgpt.com").validated().masqueH2Sni)
         assertEquals("openlibrary.org", DirectEngineSettings(masqueH2Sni = " OpenLibrary.ORG. ").validated().masqueH2Sni)
     }
 }

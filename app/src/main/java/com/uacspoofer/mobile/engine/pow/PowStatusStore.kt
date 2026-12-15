@@ -3,6 +3,7 @@ package com.uacspoofer.mobile.engine.pow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 enum class PowPhase {
     IDLE,
@@ -23,6 +24,7 @@ enum class PowStepState {
 data class PowStep(
     val text: String,
     val state: PowStepState,
+    val sniAttempts: List<String>? = null,
 )
 
 data class PowUiStatus(
@@ -56,11 +58,36 @@ object PowStatusStore {
             detail = detail,
             outerLabel = outerLabel,
             exitRegion = exitRegion,
-            steps = current.steps,
+            steps = current.steps.map { step ->
+                if (phase != PowPhase.OUTER && step.sniAttempts != null && step.state == PowStepState.RUNNING) {
+                    step.copy(text = "sni_failed ", state = PowStepState.FAILED)
+                } else step
+            },
         )
         if (detail.isNotBlank()) note(detail)
         if (phase == PowPhase.CONNECTED) finish(PowStepState.DONE)
         if (phase == PowPhase.FAILED) finish(PowStepState.FAILED)
+    }
+
+    fun sni(event: String, detail: String) {
+        mutableStatus.update { current ->
+            if (current.phase != PowPhase.OUTER) return@update current
+            val previous = current.steps.lastOrNull { it.sniAttempts != null }
+            val attempts = previous?.sniAttempts.orEmpty()
+            val history = if (event == "sni_retry") {
+                (attempts + detail).distinct().takeLast(32)
+            } else attempts
+            val state = when (event) {
+                "sni_failed" -> PowStepState.FAILED
+                "sni_ready", "sni_manual" -> PowStepState.DONE
+                else -> PowStepState.RUNNING
+            }
+            val steps = current.steps.filter { it.sniAttempts == null }.map { step ->
+                if (step.state == PowStepState.RUNNING) step.copy(state = PowStepState.DONE) else step
+            }
+            val row = PowStep("$event $detail", state, history)
+            current.copy(steps = steps.takeLast(23) + row)
+        }
     }
 
     fun pulse(text: String) {
@@ -94,7 +121,7 @@ object PowStatusStore {
             mutableStatus.value = current.copy(steps = steps)
             return
         }
-        if (last != null && last.state == PowStepState.RUNNING) {
+        if (last != null && last.state == PowStepState.RUNNING && last.sniAttempts == null) {
             steps[steps.lastIndex] = last.copy(state = PowStepState.DONE)
         }
         steps += PowStep(clean, state)
@@ -109,7 +136,7 @@ object PowStatusStore {
         val steps = current.steps.toMutableList()
         val last = steps.lastOrNull()
         if (last != null && last.text == clean) return
-        if (last != null && last.state == PowStepState.RUNNING) {
+        if (last != null && last.state == PowStepState.RUNNING && last.sniAttempts == null) {
             steps[steps.lastIndex] = last.copy(state = PowStepState.DONE)
         }
         steps += PowStep(clean, if (failed) PowStepState.FAILED else PowStepState.RUNNING)

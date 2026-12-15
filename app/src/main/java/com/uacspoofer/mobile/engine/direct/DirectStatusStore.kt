@@ -28,11 +28,19 @@ data class DirectIpScan(
     val total: Int = 0,
     val checks: List<DirectIpCheck> = emptyList(),
     val sweepChecked: Int? = null,
+    val sniCheck: String? = null,
+    val chosenSni: String? = null,
 ) {
     val selectedPingMs: Long? get() = checks.firstOrNull { it.stage == DirectIpStage.SELECTED }?.pingMs
 
     companion object {
         private const val PREFIX = "Direct IP "
+        private const val SNI = "Direct SNI "
+        private const val CHOSEN = "Direct SNI selected "
+
+        internal fun selectedSni(log: String): String? =
+            log.substringAfterLast("Direct IP scan ").lineSequence()
+                .lastOrNull { it.startsWith(CHOSEN) }?.removePrefix(CHOSEN)?.trim()
 
         internal fun selectedCarrierIp(log: String): String? = log.lineSequence()
             .filter { it.startsWith(PREFIX) }
@@ -47,9 +55,22 @@ data class DirectIpScan(
             var total = 0
             var sweepChecked: Int? = null
             val checks = linkedMapOf<String, DirectIpCheck>()
-            for (line in log.lineSequence().filter { it.startsWith(PREFIX) }) {
+            var check: String? = null
+            var chosen: String? = null
+            for (line in log.lineSequence()) {
+                if (line.startsWith(CHOSEN)) {
+                    chosen = line.removePrefix(CHOSEN).trim()
+                    continue
+                }
+                if (line.startsWith(SNI)) {
+                    check = line.removePrefix(SNI).trim()
+                    continue
+                }
+                if (!line.startsWith(PREFIX)) continue
                 val payload = line.removePrefix(PREFIX)
                 if (payload.startsWith("scan ")) {
+                    check = null
+                    chosen = null
                     total = payload.removePrefix("scan ").toIntOrNull() ?: 0
                     sweepChecked = null
                     checks.clear()
@@ -73,7 +94,7 @@ data class DirectIpScan(
                 val pingMs = fields.getOrNull(3)?.toLongOrNull()?.takeIf { stage == DirectIpStage.SELECTED && it >= 0 }
                 checks[address] = DirectIpCheck(address, fields[1] == "range", stage, pingMs)
             }
-            return if (total > 0) DirectIpScan(total, checks.values.toList(), sweepChecked) else null
+            return if (total > 0) DirectIpScan(total, checks.values.toList(), sweepChecked, check, chosen) else null
         }
     }
 }

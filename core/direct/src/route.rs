@@ -199,7 +199,8 @@ pub async fn run(options: StartOptions) -> Result<()> {
         .map(load_clean_h2)
         .unwrap_or_default();
     let shared_hints = hints.len();
-    let saved_peers = load_clean_h2(&options.config_path)
+    let auto = options.direct_h2_sni.as_deref() == Some("auto");
+    let saved_peers = if auto { Vec::new() } else { load_clean_h2(&options.config_path) }
         .into_iter()
         .chain(hints)
         .chain(certificate_retry_peers().into_iter().map(|(peer, _)| peer))
@@ -241,8 +242,13 @@ pub async fn run(options: StartOptions) -> Result<()> {
     let wireguard = &wireguard;
     let verifier = CarrierVerifier::new();
     let verifier = &verifier;
-    let sni = options.direct_h2_sni.as_deref();
-    let probe = |(peer, source, ping): (SocketAddr, &'static str, Option<Duration>)| async move {
+    let manual = options.direct_h2_sni.as_deref();
+    let names = if auto { route_support::direct_support::direct_auto_names(&options)? } else { Vec::new() };
+    let validation = tokio::sync::Mutex::new(());
+    let validation = &validation;
+    let attempt = |(peer, source, ping): (SocketAddr, &'static str, Option<Duration>), index: usize| {
+        let sni = if auto { Some(names[index].as_str()) } else { manual };
+        async move {
         let mut diagnostic = CandidateDiagnostic {
             peer,
             source,
@@ -259,7 +265,11 @@ pub async fn run(options: StartOptions) -> Result<()> {
                     diagnostic.failure(error);
                     record_check(peer, source, "https_failed");
                 })?;
+        let _guard = if auto { Some(validation.lock().await) } else { None };
         record_check(peer, source, "wireguard");
+        if let Some(name) = sni {
+            if auto { record_log(format!("Direct SNI {name} 0/4")); }
+        }
         diagnostic
             .trace
             .advance(CarrierStartupStage::WireGuardRelay);
@@ -278,12 +288,22 @@ pub async fn run(options: StartOptions) -> Result<()> {
                 diagnostic.failure(error);
                 record_check(peer, source, "wireguard_failed");
             })?;
+        relay.0.push(tunnel.abort_handle());
+        if auto {
+            if let Some(name) = sni {
+                route_support::direct_support::check_direct_web(&stack, name).await.inspect_err(|error| {
+                    diagnostic.failure(error);
+                    record_check(peer, source, "wireguard_failed");
+                })?;
+            }
+        }
         diagnostic.trace.advance(CarrierStartupStage::Ready);
         diagnostic.outcome = "passed";
         diagnostic.reason = "none";
-        relay.0.push(tunnel.abort_handle());
-        Ok::<_, CoreError>((peer, source, ping, carrier, relay, stack, tunnel))
+        Ok::<_, CoreError>((peer, source, ping, carrier, relay, stack, tunnel, sni))
+        }
     };
+    let probe = |candidate| attempt(candidate, 0);
     let warm = options.direct_preferred_peer.filter(|p| {
         p.is_ipv4()
             && p.port() == 443
@@ -292,6 +312,47 @@ pub async fn run(options: StartOptions) -> Result<()> {
             && options.scan_mode != ScanMode::Thorough
     });
     let selected = async {
+    if auto {
+        let mut pool = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for peer in warm.into_iter().chain(options.forced_peer) {
+            if seen.insert(peer) { pool.push((peer, "known", None)); }
+        }
+        if rank_addresses {
+            for (peer, ping) in rank_ranges(range_peers.clone()).await {
+                if seen.insert(peer) { pool.push((peer, "range", Some(ping))); }
+            }
+        }
+        for &peer in known.iter().chain(&sampled) {
+            if seen.insert(peer) { pool.push((peer, "known", None)); }
+        }
+        if pool.is_empty() {
+            return Err(CoreError::Other("No Direct HTTP/2 address".into()));
+        }
+        let width = pool.len().min(3);
+        record_log(format!("Direct IP scan {}", pool.len()));
+        record_log(format!("Direct SNI {} 0/4", names[0]));
+        let mut checks = futures::stream::iter(0..names.len() * width)
+            .map(|slot| {
+                let index = slot / width;
+                let candidate = pool[(index + slot % width) % pool.len()];
+                let future = attempt(candidate, index);
+                async move {
+                    if index != 0 && slot < 4 { tokio::time::sleep(Duration::from_millis(350)).await; }
+                    tokio::time::timeout(Duration::from_secs(28), future).await
+                }
+            })
+            .buffer_unordered(4);
+        let mut last_error = None;
+        while let Some(outcome) = checks.next().await {
+            match outcome {
+                Ok(Ok(route)) => return Ok(route),
+                Ok(Err(err)) => last_error = Some(err),
+                Err(_) => {}
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| CoreError::Other("Direct SNI checks exhausted".into())));
+    }
     let search = async {
     if warm.is_some() { tokio::time::sleep(Duration::from_millis(900)).await; }
     let mut last_error = None;
@@ -369,7 +430,7 @@ pub async fn run(options: StartOptions) -> Result<()> {
     }.await.map_err(|e| CoreError::DirectRoute {
         code: safe_failure_reason(&e), detail: e.to_string(),
     })?;
-    let (peer, source, ping, mut carrier, _relay, stack, mut tunnel) = selected;
+    let (peer, source, ping, mut carrier, _relay, stack, mut tunnel, selected_sni) = selected;
     let ping = if Some(peer) != warm && rank_addresses && ping.is_none() {
         let start = Instant::now();
         tokio::time::timeout(Duration::from_millis(650), connect_tcp(peer))
@@ -388,7 +449,10 @@ pub async fn run(options: StartOptions) -> Result<()> {
     } else {
         record_check(peer, source, "selected");
     }
-    remember_clean_h2(&options.config_path, peer);
+    if !auto { remember_clean_h2(&options.config_path, peer); }
+    if let Some(name) = selected_sni {
+        record_log(format!("Direct SNI selected {name}"));
+    }
     record_log(format!(
         "Direct WireGuard handshake and data validated via H2 {peer}"
     ));

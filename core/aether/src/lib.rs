@@ -68,6 +68,7 @@ pub use platform::{set_socket_protector, SocketProtector};
 
 #[cfg(feature = "direct-support")]
 pub mod direct_support {
+    pub use crate::app::{check_direct_web, direct_auto_names};
     pub use crate::app::{
         apply_runtime_options, certificate_retry_peers, establish_wg, join_outcome, load_clean_h2,
         load_or_provision_masque, load_or_provision_warp, masque_config_path, open_scan_carrier_cached,

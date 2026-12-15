@@ -40,11 +40,10 @@ class AiCleanHopTest {
         // every rule that existed before is still present and the AI rule precedes the catch-all
         assertTrue(withHop.contains("\"outboundTag\":\"dns-out\""))
         assertTrue(withHop.contains("\"inboundTag\":[\"dns-query\"],\"outboundTag\":\"proxy\""))
-        assertTrue(withHop.contains("\"inboundTag\":[\"socks-in\"],\"network\":\"tcp,udp\",\"outboundTag\":\"probe-proxy\""))
-        assertTrue(
-            withHop.indexOf("\"outboundTag\":\"ai-out\"") <
-                withHop.indexOf("\"inboundTag\":[\"socks-in\"],\"network\":\"tcp,udp\""),
-        )
+        val catchAll = """"inboundTag":["socks-in","tun-in"],"network":"tcp,udp","outboundTag":"probe-proxy""""
+        assertTrue(baseline.contains(catchAll))
+        assertTrue(withHop.contains(catchAll))
+        assertTrue(withHop.indexOf("\"outboundTag\":\"ai-out\"") in 0 until withHop.indexOf(catchAll))
     }
 
     @Test

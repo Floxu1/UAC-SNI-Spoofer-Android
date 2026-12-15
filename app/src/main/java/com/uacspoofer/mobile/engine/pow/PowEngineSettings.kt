@@ -36,7 +36,7 @@ data class PowEngineSettings(
     val h2Fingerprint: String = H2_FP_DEFAULT,
     /** MASQUE IP family: "auto" = the recipe decides (old behaviour), else v4 / v6 / both. */
     val masqueIpVersion: String = MASQUE_IP_AUTO,
-    val masqueH2Sni: String = MASQUE_SNI_CHATGPT,
+    val masqueH2Sni: String = MASQUE_SNI_AUTO,
 ) {
     fun validated(): PowEngineSettings = validatedRaw().let { it.copy(chainPsiphon = it.exitMode != EXIT_WARP) }
 

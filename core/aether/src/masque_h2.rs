@@ -50,6 +50,7 @@ pub enum CarrierStartupStage {
 
 #[derive(Default)]
 pub struct CarrierStartupTrace {
+    verify_hostname: bool,
     stage: AtomicU8,
     http_status: AtomicU16,
     h2_failure: Mutex<Option<(&'static str, Option<u32>)>>,
@@ -58,6 +59,10 @@ pub struct CarrierStartupTrace {
 }
 
 impl CarrierStartupTrace {
+    pub(crate) fn for_sni_scan() -> Self {
+        Self { verify_hostname: true, ..Self::default() }
+    }
+
     pub fn h2_failure(&self) -> Option<(&'static str, Option<u32>)> {
         *self.h2_failure.lock().ok()?
     }
@@ -756,7 +761,7 @@ async fn connect_tls_once(
     let web_pki = trace.is_some_and(|trace| trace.diagnostic.is_some());
     #[cfg(not(feature = "pow-diagnostics"))]
     let web_pki = false;
-    let tls_config = build_tls(cfg, web_pki)?;
+    let tls_config = build_tls(cfg, web_pki || trace.is_some_and(|t| t.verify_hostname))?;
     advance_startup(trace, CarrierStartupStage::TcpConnect);
     let tcp = connect_tcp(cfg.peer).await?;
     let _ = tcp.set_nodelay(socket_tuning());
@@ -1073,7 +1078,8 @@ pub(crate) async fn run_with_readiness(
     // the upload was window-limited, so an upload stalled the download.
     let (send_cmd_tx, send_cmd_rx) = mpsc::channel::<SendCmd>(SEND_CMD_QUEUE);
     let (sender_done_tx, mut sender_done) = oneshot::channel::<Result<()>>();
-    let send_stats = (!publish_ready).then(|| Arc::new(CarrierSendStats::default()));
+    let collect_stats = !publish_ready && (cfg.pin_endpoint || trace.is_some());
+    let send_stats = collect_stats.then(|| Arc::new(CarrierSendStats::default()));
     let sender_stats = send_stats.clone();
     let sender_handle = tokio::spawn(async move {
         let result = sender_loop(send_stream, outbound_rx, send_cmd_rx, sender_stats.as_deref()).await;
@@ -1153,7 +1159,7 @@ pub(crate) async fn run_with_readiness(
         // Not `biased`: every arm gets a fair turn, so a steady stream of
         // outbound packets (or ACKs) can no longer starve the receive arm.
         tokio::select! {
-            _ = stats_interval.tick(), if !publish_ready => {
+            _ = stats_interval.tick(), if collect_stats => {
                 let stats = send_stats.as_ref().expect("carrier counter");
                 let bytes = stats.bytes.load(Ordering::Relaxed);
                 let received = receive_stats.released_bytes.load(Ordering::Relaxed);

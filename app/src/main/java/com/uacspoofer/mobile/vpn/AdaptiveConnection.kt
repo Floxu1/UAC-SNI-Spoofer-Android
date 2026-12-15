@@ -45,7 +45,18 @@ data class NetworkFingerprint(
     val dnsCount: Int,
     val downstreamKbps: Int,
     val upstreamKbps: Int,
+    val powNetworkId: String = "",
 ) {
+    fun powStorageKey(): String? {
+        if (networkHandle <= 0L || transport == "unknown") return null
+        val scope = when {
+            transport == "cellular" && powNetworkId.isNotBlank() -> "$powNetworkId|$dataSubscriptionId"
+            transport == "wifi" && powNetworkId.isNotBlank() -> "$powNetworkId|$key"
+            else -> "$networkHandle|$key"
+        }
+        return sha256("pow-h2-v1|$transport|$scope").take(20)
+    }
+
     fun summary(): String =
         "id=$key transport=$transport carrier=$carrier class=$carrierClass asn=$networkAsn provider=$networkProvider " +
             "dataSub=$dataSubscriptionId metered=$metered " +
@@ -93,7 +104,13 @@ class NetworkFingerprintResolver(context: Context) {
         val links = selected?.let(connectivity::getLinkProperties)
         val transport = transportName(capabilities)
         val cellular = transport == "cellular"
-        val dataSubscriptionId = if (cellular) resolveActiveDataSubscriptionId() else -1
+        val dataSubscriptionId = when {
+            !cellular -> -1
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                capabilities?.subscriptionIds?.singleOrNull()?.takeIf { it >= 0 } ?: resolveActiveDataSubscriptionId()
+            }
+            else -> resolveActiveDataSubscriptionId()
+        }
         val carrierTelephony = if (dataSubscriptionId >= 0) {
             runCatching { telephony?.createForSubscriptionId(dataSubscriptionId) }.getOrNull() ?: telephony
         } else {
@@ -118,6 +135,14 @@ class NetworkFingerprintResolver(context: Context) {
             else -> "unknown"
         }
         val descriptor = buildDescriptor(transport, operatorCode, carrierClass, capabilities, links)
+        val routeIdentity = when {
+            cellular -> operatorCode.ifBlank { operatorName.lowercase(Locale.ROOT) }
+            transport == "wifi" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                val info = capabilities?.transportInfo as? android.net.wifi.WifiInfo
+                info?.ssid?.trim('"')?.takeUnless { it == "<unknown ssid>" }.orEmpty()
+            }
+            else -> ""
+        }
         return NetworkFingerprint(
             key = sha256(descriptor).take(20),
             networkHandle = selected?.networkHandle ?: -1L,
@@ -137,6 +162,7 @@ class NetworkFingerprintResolver(context: Context) {
             dnsCount = links?.dnsServers?.size ?: 0,
             downstreamKbps = capabilities?.linkDownstreamBandwidthKbps ?: 0,
             upstreamKbps = capabilities?.linkUpstreamBandwidthKbps ?: 0,
+            powNetworkId = routeIdentity.takeIf { it.isNotBlank() }?.let { sha256(it).take(20) }.orEmpty(),
         )
     }
 
