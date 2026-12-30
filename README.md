@@ -1,144 +1,118 @@
+<p align="center"><img src=".github/readme/hero-fa.svg" width="100%" alt="UAC SNI Spoofer 3.0.0 برای اندروید و ویندوز"></p>
+
+<p align="center" dir="rtl">
+<a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-arm64-v8a.apk"><img src=".github/readme/get-android-fa.svg" width="49%" alt="دانلود برای اندروید"></a>
+<a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-windows-x64.msi"><img src=".github/readme/get-windows-fa.svg" width="49%" alt="دانلود برای ویندوز"></a>
+</p>
+
 <div align="center">
 
-<img width="1672" height="941" alt="UAC SNI Spoofer" src="https://github.com/user-attachments/assets/f99d9c99-a01b-43f7-b3f1-f4077d45cf27" />
+<a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest"><img alt="Version" src="https://img.shields.io/github/v/release/Floxu1/UAC-SNI-Spoofer-Android?label=version&color=3DB8FF&style=flat-square&labelColor=0E1520"></a>
+<a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Floxu1/UAC-SNI-Spoofer-Android/total?label=downloads&color=25F58A&style=flat-square&labelColor=0E1520"></a>
+<a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android"><img alt="Stars" src="https://img.shields.io/github/stars/Floxu1/UAC-SNI-Spoofer-Android?color=FFB44A&style=flat-square&labelColor=0E1520"></a>
+<a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPLv3-A78BFF?style=flat-square&labelColor=0E1520"></a>
 
-# UAC SNI Spoofer — اندروید
-
-**سه موتور اتصال در یک برنامه‌ی دوزبانه: Xray با کانفیگ خودکار یک‌لمسی، Tor با پل‌های WebTunnel و UAC PoW (سایفون روی وارپ)**
-
-[![Release](https://img.shields.io/github/v/release/Floxu1/UAC-SNI-Spoofer-Android?display_name=tag&sort=semver&label=version&style=flat-square&color=7c3aed)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Floxu1/UAC-SNI-Spoofer-Android/total?style=flat-square)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases)
-![Android](https://img.shields.io/badge/Android-7.0%2B-green?style=flat-square&logo=android&logoColor=white)
-![targetSdk](https://img.shields.io/badge/targetSdk-35-blue?style=flat-square)
-![Kotlin](https://img.shields.io/badge/Kotlin-Compose-purple?style=flat-square&logo=kotlin)
-[![Stars](https://img.shields.io/github/stars/Floxu1/UAC-SNI-Spoofer-Android?style=flat-square)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/stargazers)
-
-**فارسی** · [English](./README.en.md) · [تلگرام](https://t.me/UacSniSpoofer) · [نسخه ویندوز](https://github.com/Floxu1/UAC-SNI-Spoofer-Windows)
+**فارسی** · [English](./README.en.md) · [کانال تلگرام](https://t.me/UacSniSpoofer) · [گروه](https://t.me/UacSniSpooferGroup) · [همهٔ فایل‌ها](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest)
 
 </div>
-
----
 
 <div dir="rtl">
 
-## فهرست
+# اینترنت آزاد، با یک دکمه
 
-- [معرفی](#معرفی)
-- [تغییرات نسخه 2.1.4](#تغییرات-نسخه-214)
-- [موتور ۱ — Xray](#موتور-۱--xray)
-- [موتور ۲ — Tor](#موتور-۲--tor)
-- [موتور ۳ — UAC PoW](#موتور-۳--uac-pow)
-- [موتور ۴ — UAC Direct](#موتور-۴--uac-direct)
-- [سرعت و امکانات روزمره](#سرعت-و-امکانات-روزمره)
-- [کدام APK را دانلود کنم؟](#کدام-apk-را-دانلود-کنم)
-- [شروع سریع](#شروع-سریع)
-- [پیش‌نیازها](#پیشنیازها)
-- [ساخت از سورس](#ساخت-از-سورس)
-- [پرسش‌های رایج](#پرسشهای-رایج)
-- [پشتیبانی و ارتباط](#پشتیبانی-و-ارتباط)
-- [سلب مسئولیت](#سلب-مسئولیت)
+‏UAC SNI Spoofer یک برنامهٔ رایگان و متن‌باز برای اندروید و ویندوز است. چهار موتور اتصال دارد، به سرور و کانفیگ شخصی نیاز ندارد و کاملاً فارسی و انگلیسی است.
 
-## معرفی
+<p align="center"><img src=".github/readme/line.svg" width="100%" alt=""></p>
 
-‏UAC SNI Spoofer یک کلاینت متن‌باز اندروید است که از <code>VpnService</code> و پردازش بومی TUN استفاده می‌کند. در <strong>تنظیمات کلی ← موتور پردازش TUN</strong> می‌توانید گزینهٔ پایدار یا Zeptun آزمایشی را برای Xray، Tor و UAC PoW انتخاب کنید. انتخاب از اتصال بعدی VPN اعمال می‌شود. گزینهٔ پایدار از HEV برای Tor و PoW و از TUN داخلی Xray برای Xray استفاده می‌کند.
+## چهار موتور، یک دکمه
 
-| | موتور ۱ — <code>Xray</code> | موتور ۲ — <code>Tor</code> | موتور ۳ — <code>UAC PoW</code> |
-|---|---|---|---|
-| هسته | <code>Xray</code> (‏VLESS / VMess / Trojan) | <code>Tor</code> + پل‌های <code>WebTunnel</code> | <code>Aether</code> (‏Rust، ‏WARP MASQUE h2) + <code>Psiphon</code> |
-| نیاز به کانفیگ | ندارد (حالت خودکار)؛ کانفیگ خودتان هم کار می‌کند | ندارد | ندارد |
-| مناسب برای | سریع‌ترین استفاده‌ی روزمره | وقتی مسیرهای دیگر بسته‌اند | خطوطی که کانفیگ‌ها مدام از کار می‌افتند |
+<table dir="rtl">
+<tr>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-xray.svg" width="100%" alt="موتور ۱: Xray"><br>کانفیگ‌ها را خودکار آزمایش می‌کند و با بهترین آن‌ها وصل می‌شود. کانفیگ خودتان هم کار می‌کند.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-tor.svg" width="100%" alt="موتور ۲: Tor"><br>پل‌های WebTunnel و obfs4 هم‌زمان آزمایش می‌شوند و سریع‌ترین‌ها می‌مانند.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-pow.svg" width="100%" alt="موتور ۳: UAC PoW"><br>از مسیر WARP وصل می‌شود؛ با Psiphon یا بدون آن.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-direct.svg" width="100%" alt="موتور ۴: UAC Direct"><br>بهترین مسیر WARP را پیدا می‌کند و سرویس خروجی را می‌توانید انتخاب کنید.</td>
+</tr>
+</table>
 
-رابط کاربری کاملاً فارسی و انگلیسی (راست‌به‌چپ و چپ‌به‌راست) است و با <code>Jetpack Compose</code> و <code>Material 3</code> ساخته شده.
+<p align="center"><img src=".github/readme/line.svg" width="100%" alt=""></p>
 
-## تغییرات نسخه 2.1.4
+## نگاهی به برنامه
 
-یادداشت‌ها و تغییرات کامل را در [صفحهٔ آخرین رلیز](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest) بخوانید.
+<p align="center"><img src=".github/readme/pages-fa.webp" width="100%" alt="صفحه‌های برنامه: اتصال، انتخاب کشور، صفحهٔ اصلی، اسکنر SNI و منو"></p>
 
-<details>
-<summary>خلاصهٔ تغییرات قدیمی 2.0.8</summary>
+## امکانات
 
-- **بازسازی کامل موتور Xray** با کانفیگ خودکار یک‌لمسی: تشخیص اپراتور (همراه اول یا ایرانسل/رایتل)، پشتیبانی ECH و جایگزینی خودکار.
-- **افزایش چشمگیر سرعت:** سایت‌های ایرانی مستقیم، کش هوشمند DNS، ‏TCP Fast Open، بافر بزرگ‌تر، آماده‌سازی با روشن شدن صفحه و رتبه‌بندی با سرعت واقعی بعد از اتصال.
-- **صفحه‌ی جدید تنظیمات Xray** فقط با گزینه‌های مفید، به‌همراه **مسیر زنده‌ی** کامل که همه‌ی مراحل اتصال و مشخصات کانفیگ فعال را نشان می‌دهد.
-- **‏Tor سریع‌تر و پایدارتر** با سریع‌ترین خروجی از اروپای نزدیک.
-- **عبور فوری از QUIC** (بدون گیر کردن) و **مصرف کمتر باتری و حافظه** در همه‌ی موتورها.
-- **طراحی تازه‌ی رابط کاربری** با انتخاب‌گر موتور متحرک و آیکون‌های جدید.
-- **بازنشانی یک‌باره‌ی تنظیمات** هنگام به‌روزرسانی به 2.0.8؛ موتور پیش‌فرض حالا Xray است.
+<table dir="rtl">
+<tr>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-iran.webp" width="64" alt=""><br><b>سایت‌های ایرانی، مستقیم</b><br>بدون عبور از VPN باز می‌شوند. دامنه‌های دلخواه خودتان را هم می‌توانید اضافه کنید.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-apps.webp" width="64" alt=""><br><b>عبور انتخابی برنامه‌ها</b><br>تعیین کنید کدام برنامه از VPN عبور کند و کدام مستقیم وصل شود.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-globe.webp" width="64" alt=""><br><b>انتخاب کشور</b><br>کشور خروجی را خودتان انتخاب کنید یا به حالت خودکار بسپارید.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-scan.webp" width="64" alt=""><br><b>اسکنر SNI</b><br>دامنه‌هایی را پیدا می‌کند که روی شبکهٔ شما جواب می‌دهند.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-pause.webp" width="64" alt=""><br><b>توقف موقت</b><br>ترافیک را بدون قطع اتصال متوقف کنید و هر زمان خواستید ادامه دهید.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/sign-share.webp" width="64" alt=""><br><b>اشتراک در شبکهٔ خانه</b><br>اتصال را با تلویزیون، کنسول یا دستگاه دیگر به اشتراک بگذارید.</td>
+</tr>
+</table>
 
-</details>
+<p align="center"><img src=".github/readme/line.svg" width="100%" alt=""></p>
 
-## موتور ۱ — Xray
+## تازه در نسخهٔ 3.0.0
 
-روی حالت **خودکار** دکمه‌ی **اتصال** را بزنید؛ بقیه‌اش با برنامه است:
+- **ویندوز:** همان برنامهٔ اندروید، با هر چهار موتور و تونل کامل سیستم.
+- **روش‌های اتصال جدید:** ‏WireGuard C6 و MASQUE H3 Express در موتورهای PoW و Direct.
+- **پایداری بیشتر:** پس از اختلال‌های کوتاه شبکه، اتصال در بیشتر موارد بدون قطع شدن ادامه پیدا می‌کند.
+- **ظاهر برنامه:** یک تغییر بسیار جزئی. 🙂
 
-۱. **تشخیص اپراتور و نوع فیلترینگ** (همراه اول یا ایرانسل/رایتل).<br>
-۲. **دریافت لیست کانفیگ** Patterniha از GitHub، با آینه‌ی <code>jsDelivr</code> در صورت مسدود بودن.<br>
-۳. **کلیدهای ECH** برای کانفیگ‌های ECH دریافت و ذخیره می‌شوند.<br>
-۴. **مسابقه‌ی آی‌پی تمیز و تست دسته‌ای**: کانفیگ‌ها هم‌زمان از داخل تونل واقعی تست و رتبه‌بندی می‌شوند.<br>
-۵. **اتصال و جایگزینی خودکار**: اول بهترین کانفیگ؛ اگر نشد، بعدی‌ها خودکار امتحان می‌شوند.<br>
-۶. **نجات با آی‌پی تمیز**: مسیر آخر وقتی همه‌ی مسیرها شکست بخورند.<br>
-۷. **پایش سلامت**: اتصال در بیکاری بررسی و در صورت قطعی عوض می‌شود.
-
-همچنین: کانفیگ‌های خودتان (‏<code>VLESS</code> / <code>VMess</code> / <code>Trojan</code>) از فایل، متن، کلیپ‌بورد، QR یا لینک اشتراک، **تست سرعت مسیر** و **سازنده‌ی کانفیگ**.
-
-**مسیر زنده:** از تنظیمات Xray یا جزئیات کارت اتصال باز می‌شود و همه‌ی مراحل را زنده نشان می‌دهد: اپراتور، لیست، ECH، تست دسته‌ای، رتبه‌بندی، اتصال، جایگزینی، DNS و مسیریابی، قابلیت‌های فعال، تأخیر، کشور و آی‌پی خروجی و مشخصات کامل کانفیگ (پروتکل، شبکه، امنیت، ECH، اثر انگشت، SNI، ‏ALPN، هاست و مسیر، فرگمنت، Mux و پورت).
-
-## موتور ۲ — Tor
-
-‏<code>Tor</code> روی پل‌های <code>WebTunnel</code>، با انتخاب سریع‌ترین خروجی از اروپای نزدیک. صفحه‌ی تنظیمات و مسیر زنده‌ی خودش را دارد.
-
-## موتور ۳ — UAC PoW
-
-بدون نیاز به کانفیگ: هسته‌ی بومی Rust به نام <code>Aether</code> یک مسیر WARP روی MASQUE ‏(HTTP/2) می‌سازد و <code>Psiphon</code> از داخل آن عبور می‌کند. کشور خروجی را انتخاب کنید یا روی «خودکار» بگذارید. تنظیمات و مسیر زنده‌ی خودش را دارد.
-
-## موتور ۴ — UAC Direct
-
-[UAC Direct Core](core/direct/README.md) و کدهای اختصاصی اتصال و رابط اندروید آن، بخشی از [مخزن اصلی UAC SNI Spoofer Android](https://github.com/Floxu1/UAC-SNI-Spoofer-Android) هستند. حق نشر مشارکت‌های اصیل UAC در این بخش متعلق به **Floxu1 (behroozuac)، سال ۲۰۲۶** است. مجوز هسته [AGPL-3.0-only](core/direct/LICENSE) است؛ [NOTICE.md](core/direct/NOTICE.md) شرایط تکمیلی حفظ اعتبار مؤلف، اعلام صحیح منشأ و مشخص‌کردن نسخه‌های تغییریافته را توضیح می‌دهد. این انتساب فقط شامل مشارکت‌های UAC است؛ حقوق و مجوزهای Aether و سایر کدهای ثالث مطابق [اطلاعیه‌های شخص ثالث](THIRD_PARTY_NOTICES.md) محفوظ می‌ماند.
-
-## سرعت و امکانات روزمره
-
-- **سایت‌های ایرانی مستقیم**: بدون VPN و سریع‌تر باز می‌شوند.
-- **کش هوشمند DNS**: سایت‌هایی که قبلاً رفته‌اید فوری باز می‌شوند.
-- **‏TCP Fast Open** و **بافر بزرگ‌تر**: صفحه‌ها زودتر و ویدیوها روان‌تر.
-- **آماده‌سازی با روشن شدن صفحه**: اتصال همان لحظه‌ی باز کردن قفل آماده است.
-- **رد فوری QUIC**: برنامه‌ها بدون گیر کردن سراغ TCP می‌روند.
-- **تونل جداگانه (Split tunneling)**: همه‌ی برنامه‌ها، عبور برنامه‌های انتخابی، یا VPN فقط برای برنامه‌های انتخابی.
-- حالت **تونل** یا **پروکسی SOCKS محلی**.
-- **کاشی تنظیمات سریع** اندروید برای اتصال و قطع با یک لمس.
-- نمایش زنده‌ی پینگ، ترافیک، آی‌پی و کشور خروجی.
-
-## کدام APK را دانلود کنم؟
-
-از صفحه‌ی **[Releases](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest)** دانلود کنید:
-
-| فایل | مناسب برای |
-|---|---|
-| <code>UAC-2.1.4-arm64-v8a.apk</code> | **تقریباً همه‌ی گوشی‌ها** (پیشنهادی) |
-| <code>UAC-2.1.4-armeabi-v7a.apk</code> | گوشی‌های قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.4-x86_64.apk</code> | شبیه‌سازهای کامپیوتر (مثل LDPlayer) |
-| <code>UAC-2.1.4-x86.apk</code> | شبیه‌سازهای قدیمی ۳۲ بیتی |
-| <code>UAC-2.1.4-universal.apk</code> | همه‌ی دستگاه‌ها (حجم بیشتر) |
+فهرست کامل در [صفحهٔ انتشار](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/latest) آمده است.
 
 ## شروع سریع
 
-۱. فایل APK مناسب دستگاهتان را نصب کنید.<br>
-۲. برنامه را باز کنید؛ موتور ۱ (‏Xray) روی **خودکار** به‌طور پیش‌فرض انتخاب شده.<br>
-۳. **اتصال** را بزنید و اجازه‌ی VPN را بدهید.<br>
-۴. اگر وصل نشد، از انتخاب‌گر بالای صفحه موتور ۲ (‏Tor) یا ۳ (‏PoW) را امتحان کنید.
+۱. برنامه را نصب کنید. اگر VPN دیگری روشن است، آن را خاموش کنید.<br>
+۲. دکمهٔ حلقه را بزنید و اجازهٔ اتصال را بدهید.<br>
+۳. اگر وصل نشد، از کپسول بالای صفحه موتور دیگری را انتخاب کنید.
 
-## پیش‌نیازها
+## کدام فایل را دانلود کنم؟
 
-| مورد | نسخه |
+| دستگاه | فایل |
 |---|---|
-| اندروید | 7.0 به بالا (API 24) |
-| ‏JDK (برای ساخت) | 17 |
-| ‏Android SDK / NDK | 35 / <code>26.3.11579264</code> |
-| ‏Rust | برای ساخت <code>core/aether</code> |
-| VPNهای دیگر | هنگام اتصال باید خاموش باشند |
+| **بیشتر گوشی‌ها** | [arm64-v8a.apk](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-arm64-v8a.apk) |
+| مطمئن نیستید | [universal.apk](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-universal.apk) |
+| گوشی‌های قدیمی ۳۲ بیتی | [armeabi-v7a.apk](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-armeabi-v7a.apk) |
+| شبیه‌سازها | [x86_64.apk](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-x86_64.apk) |
+| **ویندوز** | [windows-x64.msi](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-windows-x64.msi) |
+| ویندوز، بدون نیاز به نصب | [windows-x64.zip](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/releases/download/3.0.0/UAC-3.0.0-windows-x64.zip) |
 
-## ساخت از سورس
+اندروید ۷ به بالا، یا ویندوز ۱۰ (نسخهٔ 1903) به بالا و ۶۴ بیتی.
 
-</div>
+## پرسش‌های رایج
+
+<details><summary><b>وصل نمی‌شود. چه کنم؟</b></summary>
+<br>
+هیچ مسیری روی همهٔ اپراتورها یکسان کار نمی‌کند. موتور دیگری را امتحان کنید و روش اتصال را روی «خودکار» بگذارید. اگر باز هم وصل نشد، فایل لاگ برنامه را در گروه تلگرام ارسال کنید.
+</details>
+
+<details><summary><b>دو موتور هم‌زمان روشن می‌شوند؟</b></summary>
+<br>
+خیر. همیشه فقط یک موتور کار می‌کند و با عوض کردن موتور، اتصال قبلی قطع می‌شود.
+</details>
+
+<details><summary><b>روی اندروید ۶ نصب می‌شود؟</b></summary>
+<br>
+خیر. موتورهای برنامه برای اندروید ۷ به بالا ساخته شده‌اند.
+</details>
+
+<details><summary><b>چطور از سورس بسازم؟</b></summary>
+<br>
+
+به JDK 17، ‏Android SDK 35، ‏NDK نسخهٔ <code>26.3.11579264</code> و Rust نیاز دارید.
+
+<div dir="ltr">
 
 ```powershell
 git clone https://github.com/Floxu1/UAC-SNI-Spoofer-Android.git
@@ -147,61 +121,31 @@ cd UAC-SNI-Spoofer-Android
 # -> app\build\outputs\apk\release\UAC-<version>-<abi>.apk
 ```
 
-<div dir="rtl">
+</div>
 
-ساخت نسخه‌ی Release به فایل <code>signing.properties</code> نیاز دارد. نمونه در <code>signing.properties.example</code> است. مرحله‌ی <code>preBuild</code> فایل‌های هسته را برای معماری‌های پشتیبانی‌شده، در صورت نیاز، می‌سازد. موتور ۳ از <code>libaether.so</code> و موتور ۴ از [<code>libDirect.so</code>](core/direct/README.md) استفاده می‌کند.
+ساخت نسخهٔ Release به فایل <code>signing.properties</code> نیاز دارد؛ نمونه در <code>signing.properties.example</code> است. مرحلهٔ <code>preBuild</code> هسته‌ها را در صورت نیاز می‌سازد. موتور ۳ از <code>libaether.so</code> و موتور ۴ از [<code>libDirect.so</code>](core/direct/README.md) استفاده می‌کند.
 
-## پرسش‌های رایج
-
-<details><summary><b>موتور ۱ وصل نمی‌شود.</b></summary>
-
-روی خودکار بگذارید و دوباره امتحان کنید؛ خودش دوباره تست و جایگزین می‌کند. اگر خط شما همه‌چیز را می‌بندد، Tor یا PoW را امتحان کنید.
 </details>
 
-<details><summary><b>بعد از به‌روزرسانی به 2.0.8 تنظیماتم پاک شد.</b></summary>
+<p align="center"><img src=".github/readme/line.svg" width="100%" alt=""></p>
 
-این بازنشانی یک‌باره‌ی نسخه‌ی 2.0.8 است تا موتور جدید Xray تمیز شروع کند. دیگر تکرار نمی‌شود.
+## پشتیبانی
+
+کانال [@UacSniSpoofer](https://t.me/UacSniSpoofer) · گروه [@UacSniSpooferGroup](https://t.me/UacSniSpooferGroup) · گزارش مشکل در [GitHub Issues](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/issues)
+
+کیفیت اتصال به اپراتور، منطقه و شرایط لحظه بستگی دارد. لطفاً از این نرم‌افزار مسئولانه و مطابق قوانین مربوط به خودتان استفاده کنید.
+
+## مجوز
+
+این پروژه با مجوز [GNU AGPLv3](./LICENSE) منتشر شده است. هنگام توزیع نسخه‌های تغییریافته، ارائهٔ سورس متناظر و حفظ اطلاعیه‌های حق نشر الزامی است. توسعه‌دهندهٔ اصلی: [Floxu1](https://github.com/Floxu1).
+
+<details><summary><b>حقوق هستهٔ UAC Direct و کدهای دیگران</b></summary>
+<br>
+
+[UAC Direct Core](core/direct/README.md) و کدهای اختصاصی اتصال و رابط اندروید آن، بخشی از [مخزن اصلی UAC SNI Spoofer Android](https://github.com/Floxu1/UAC-SNI-Spoofer-Android) هستند. حق نشر مشارکت‌های اصیل UAC در این بخش متعلق به **Floxu1 (behroozuac)، سال ۲۰۲۶** است. مجوز هسته [AGPL-3.0-only](core/direct/LICENSE) است؛ [NOTICE.md](core/direct/NOTICE.md) شرایط تکمیلی حفظ اعتبار مؤلف، اعلام صحیح منشأ و مشخص‌کردن نسخه‌های تغییریافته را توضیح می‌دهد. این انتساب فقط شامل مشارکت‌های UAC است؛ حقوق و مجوزهای Aether و سایر کدهای ثالث مطابق [اطلاعیه‌های شخص ثالث](THIRD_PARTY_NOTICES.md) محفوظ می‌ماند.
+
 </details>
-
-<details><summary><b>می‌توانم دو موتور را هم‌زمان روشن کنم؟</b></summary>
-
-خیر. همیشه فقط یک موتور اجرا می‌شود و تعویض در حین اتصال، اول اتصال را قطع می‌کند.
-</details>
-
-## پشتیبانی و ارتباط
-
-| | |
-|---|---|
-| 📢 کانال | [@UacSniSpoofer](https://t.me/UacSniSpoofer) |
-| 👥 گروه | [@UacSniSpooferGroup](https://t.me/UacSniSpooferGroup) |
-| 🐛 گزارش مشکل | [GitHub Issues](https://github.com/Floxu1/UAC-SNI-Spoofer-Android/issues) |
-
-## سلب مسئولیت
-
-کیفیت اتصال به اپراتور، نوع شبکه و شرایط لحظه بستگی دارد و هیچ مسیری همه‌جا یکسان کار نمی‌کند. از این نرم‌افزار مسئولانه و مطابق قوانین مربوط به خودتان استفاده کنید. مجوزهای کتابخانه‌های جانبی: [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 </div>
 
----
-
-<div align="center">
-
-### ⭐ از برنامه راضی هستی؟ با ستاره دادن در گیت‌هاب از ما حمایت کن
-
-[![Star on GitHub](https://img.shields.io/github/stars/Floxu1/UAC-SNI-Spoofer-Android?style=social)](https://github.com/Floxu1/UAC-SNI-Spoofer-Android)
-
-</div>
-
-## 📜 مجوز (License)
-
-این پروژه تحت مجوز **GNU AGPLv3** منتشر شده است.
-
-استفاده، تغییر و انتشار مجدد طبق شرایط AGPLv3 مجاز است. هنگام توزیع نسخه‌های تغییریافته، ارائه سورس متناظر و حفظ اطلاعیه‌های کپی‌رایت الزامی است.
-**توسعه‌دهنده اصلی:** [Floxu1](https://github.com/Floxu1)
-
-**پروژه اصلی:** [UAC SNI Spoofer](https://github.com/Floxu1/UAC-SNI-Spoofer-Android)
-
-مجوز موتورهای جانبی در [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) درج شده است.
-
-📄 [مشاهده لایسنس](./LICENSE)
-
+<p align="center" dir="rtl"><a href="https://github.com/Floxu1/UAC-SNI-Spoofer-Android"><img src=".github/readme/sign-star.webp" width="64" alt=""></a><br><b>اگر از برنامه راضی هستید، با یک ستاره از ادامهٔ مسیر آن حمایت کنید.</b></p>
