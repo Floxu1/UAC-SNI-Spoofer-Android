@@ -31,7 +31,7 @@ UAC SNI Spoofer is a free, open-source app for Android and Windows. It has four 
 </tr>
 <tr>
 <td width="50%" align="center" valign="top"><img src=".github/readme/engine-pow.svg" width="100%" alt="Engine 3: UAC PoW"><br>Connects over WARP, with or without Psiphon.</td>
-<td width="50%" align="center" valign="top"><img src=".github/readme/engine-direct.svg" width="100%" alt="Engine 4: UAC Direct"><br>Finds the best WARP route and lets you pick the exit service.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-direct.svg" width="100%" alt="Engine 4: UAC Direct"><br>Gets past the harshest restrictions with its own powerful core. Finds the best WARP route and lets you pick the exit service.</td>
 </tr>
 </table>
 

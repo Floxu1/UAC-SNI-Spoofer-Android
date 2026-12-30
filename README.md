@@ -33,7 +33,7 @@
 </tr>
 <tr>
 <td width="50%" align="center" valign="top"><img src=".github/readme/engine-pow.svg" width="100%" alt="موتور ۳: UAC PoW"><br>از مسیر WARP وصل می‌شود؛ با Psiphon یا بدون آن.</td>
-<td width="50%" align="center" valign="top"><img src=".github/readme/engine-direct.svg" width="100%" alt="موتور ۴: UAC Direct"><br>بهترین مسیر WARP را پیدا می‌کند و سرویس خروجی را می‌توانید انتخاب کنید.</td>
+<td width="50%" align="center" valign="top"><img src=".github/readme/engine-direct.svg" width="100%" alt="موتور ۴: UAC Direct"><br>با هستهٔ اختصاصی و قدرتمند، شدیدترین محدودیت‌ها را دور می‌زند. بهترین مسیر WARP را پیدا می‌کند و سرویس خروجی را هم می‌توانید انتخاب کنید.</td>
 </tr>
 </table>
 
