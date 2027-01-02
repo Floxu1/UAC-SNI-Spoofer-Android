@@ -1,3 +1,7 @@
+مراقب خودتون باشید دوستان 1405/10/12
+
+
+
 <p align="center"><img src=".github/readme/hero-fa.svg" width="100%" alt="UAC SNI Spoofer 3.0.0 برای اندروید و ویندوز"></p>
 
 <p align="center" dir="rtl">
